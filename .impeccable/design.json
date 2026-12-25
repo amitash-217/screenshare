@@ -1,0 +1,344 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-25T11:54:07+00:00",
+  "title": "Design System: Screen Share",
+  "extensions": {
+    "colorMeta": {
+      "stage": {
+        "role": "neutral",
+        "displayName": "Stage Black",
+        "canonical": "#000000",
+        "tonalRamp": [
+          "#141414",
+          "#222222",
+          "#343434",
+          "#404040",
+          "#707070",
+          "#b0b0b0",
+          "#d8d8d8",
+          "#f0f0f0"
+        ]
+      },
+      "panel": {
+        "role": "neutral",
+        "displayName": "Panel",
+        "canonical": "#141414",
+        "tonalRamp": [
+          "#141414",
+          "#222222",
+          "#343434",
+          "#404040",
+          "#707070",
+          "#b0b0b0",
+          "#d8d8d8",
+          "#f0f0f0"
+        ]
+      },
+      "raised": {
+        "role": "neutral",
+        "displayName": "Raised",
+        "canonical": "#222222",
+        "tonalRamp": [
+          "#141414",
+          "#222222",
+          "#343434",
+          "#404040",
+          "#707070",
+          "#b0b0b0",
+          "#d8d8d8",
+          "#f0f0f0"
+        ]
+      },
+      "hover": {
+        "role": "neutral",
+        "displayName": "Hover",
+        "canonical": "#343434",
+        "tonalRamp": [
+          "#141414",
+          "#222222",
+          "#343434",
+          "#404040",
+          "#707070",
+          "#b0b0b0",
+          "#d8d8d8",
+          "#f0f0f0"
+        ]
+      },
+      "line": {
+        "role": "neutral",
+        "displayName": "Line",
+        "canonical": "#404040",
+        "tonalRamp": [
+          "#141414",
+          "#222222",
+          "#343434",
+          "#404040",
+          "#707070",
+          "#b0b0b0",
+          "#d8d8d8",
+          "#f0f0f0"
+        ]
+      },
+      "text": {
+        "role": "neutral",
+        "displayName": "White",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#141414",
+          "#222222",
+          "#343434",
+          "#404040",
+          "#707070",
+          "#b0b0b0",
+          "#d8d8d8",
+          "#f0f0f0"
+        ]
+      },
+      "muted-text": {
+        "role": "neutral",
+        "displayName": "Muted Grey",
+        "canonical": "#b0b0b0",
+        "tonalRamp": [
+          "#141414",
+          "#222222",
+          "#343434",
+          "#404040",
+          "#707070",
+          "#b0b0b0",
+          "#d8d8d8",
+          "#f0f0f0"
+        ]
+      },
+      "red": {
+        "role": "primary",
+        "displayName": "Signal Red",
+        "canonical": "#e5484d",
+        "tonalRamp": [
+          "#391213",
+          "#672023",
+          "#952f32",
+          "#bc3b3f",
+          "#e5484d",
+          "#ed7f82",
+          "#f3adaf",
+          "#fadadb"
+        ]
+      },
+      "danger": {
+        "role": "primary",
+        "displayName": "Readable Red",
+        "canonical": "#ff8084",
+        "tonalRamp": [
+          "#402021",
+          "#733a3b",
+          "#a65356",
+          "#d1696c",
+          "#ff8084",
+          "#ffa6a9",
+          "#ffc6c8",
+          "#ffe6e6"
+        ]
+      },
+      "warn": {
+        "role": "secondary",
+        "displayName": "Warning Amber",
+        "canonical": "#ffc45c",
+        "tonalRamp": [
+          "#403117",
+          "#735829",
+          "#a67f3c",
+          "#d1a14b",
+          "#ffc45c",
+          "#ffd68d",
+          "#ffe4b6",
+          "#fff3de"
+        ]
+      },
+      "control": {
+        "role": "neutral",
+        "displayName": "Control White",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#141414",
+          "#222222",
+          "#343434",
+          "#404040",
+          "#707070",
+          "#b0b0b0",
+          "#d8d8d8",
+          "#f0f0f0"
+        ]
+      },
+      "control-ink": {
+        "role": "neutral",
+        "displayName": "Black Ink",
+        "canonical": "#000000",
+        "tonalRamp": [
+          "#141414",
+          "#222222",
+          "#343434",
+          "#404040",
+          "#707070",
+          "#b0b0b0",
+          "#d8d8d8",
+          "#f0f0f0"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "App name on the join screen."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Sharer title and empty states."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Text, fields, buttons, people list."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Field labels, detail labels, footnotes."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "Numeric values in call details."
+      }
+    },
+    "shadows": [
+      {
+        "name": "dock-lift",
+        "value": "0 6px 24px rgba(0,0,0,0.55)",
+        "purpose": "Full-screen control dock only."
+      }
+    ],
+    "motion": [
+      {
+        "name": "state",
+        "value": "180ms",
+        "purpose": "egui animation time for state changes and control fades."
+      },
+      {
+        "name": "idle-fade",
+        "value": "3s",
+        "purpose": "Windowed controls fade over a picture."
+      },
+      {
+        "name": "cursor-hide",
+        "value": "2s",
+        "purpose": "Full screen, dock hidden."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "min-window",
+        "value": "720px x 600px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Round Control",
+      "kind": "button",
+      "refersTo": "button-round",
+      "description": "Call action in the rail and full-screen dock.",
+      "html": "<button class=\"ds-round\" aria-label=\"Microphone is on (M). Mute\" title=\"Microphone is on (M). Mute\"><svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"9\" y=\"3\" width=\"6\" height=\"11\" rx=\"3\"/><path d=\"M5 11a7 7 0 0 0 14 0M12 18v3\"/></svg></button>",
+      "css": ".ds-round { width: 52px; height: 52px; border-radius: 50%; border: 0; display: inline-flex; align-items: center; justify-content: center; background: #fff; color: #000; transition: opacity .18s; } .ds-round:hover, .ds-round:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }"
+    },
+    {
+      "name": "Alert Control",
+      "kind": "button",
+      "refersTo": "button-round-alert",
+      "description": "Muted or sharing: red glyph on white, glyph changes too.",
+      "html": "<button class=\"ds-alert\" aria-label=\"Microphone is off (M). Unmute\" title=\"Microphone is off (M). Unmute\"><svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"9\" y=\"3\" width=\"6\" height=\"11\" rx=\"3\"/><path d=\"M5 11a7 7 0 0 0 14 0M12 18v3\"/><path d=\"M4 3l16 18\"/></svg></button>",
+      "css": ".ds-alert { width: 52px; height: 52px; border-radius: 50%; border: 0; display: inline-flex; align-items: center; justify-content: center; background: #fff; color: #e5484d; transition: opacity .18s; } .ds-alert:hover, .ds-alert:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }"
+    },
+    {
+      "name": "Open Rail Button",
+      "kind": "button",
+      "refersTo": "button-round-open",
+      "description": "Small control while its sheet is open.",
+      "html": "<button class=\"ds-open\" aria-label=\"Audio devices\" title=\"Audio devices\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M4 9h4l5-4v14l-5-4H4zM17 9a5 5 0 0 1 0 6\"/></svg></button>",
+      "css": ".ds-open { width: 40px; height: 40px; border-radius: 50%; border: 0; display: inline-flex; align-items: center; justify-content: center; background: #141414; color: #fff; box-shadow: inset 0 0 0 2px #fff; transition: opacity .18s; } .ds-open:hover, .ds-open:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }"
+    },
+    {
+      "name": "Leave",
+      "kind": "button",
+      "refersTo": "button-leave",
+      "description": "Leave the channel. Always last.",
+      "html": "<button class=\"ds-leave\" aria-label=\"Leave the channel\" title=\"Leave the channel\"><svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M3 15v-3c5-5 13-5 18 0v3l-4-1v-3c-3-1-7-1-10 0v3zM5 19h14\"/></svg></button>",
+      "css": ".ds-leave { width: 52px; height: 52px; border-radius: 50%; border: 0; display: inline-flex; align-items: center; justify-content: center; background: #e5484d; color: #fff; transition: opacity .18s; } .ds-leave:hover, .ds-leave:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }"
+    },
+    {
+      "name": "Join Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one primary action on the join screen.",
+      "html": "<button class=\"ds-join\">Join</button>",
+      "css": ".ds-join { width: 360px; height: 40px; border: 0; border-radius: 18px; background: #fff; color: #000; font-family: -apple-system, 'Segoe UI', sans-serif; font-size: 14px; } .ds-join:focus-visible { outline: 2px solid #fff; outline-offset: 2px; } .ds-join:disabled { opacity: .5; }"
+    },
+    {
+      "name": "Pill Field",
+      "kind": "input",
+      "refersTo": "input-pill",
+      "description": "Join-screen text field with a muted label above.",
+      "html": "<label class=\"ds-field\">Channel<input placeholder=\"general\"></label>",
+      "css": ".ds-field { display: flex; flex-direction: column; gap: 8px; width: 360px; color: #b0b0b0; font-family: -apple-system, 'Segoe UI', sans-serif; font-size: 14px; font-size: 12px; } .ds-field input { border: 1px solid transparent; border-radius: 18px; background: #222; color: #fff; padding: 8px 16px; font-family: -apple-system, 'Segoe UI', sans-serif; font-size: 14px; } .ds-field input:hover { border-color: #b0b0b0; } .ds-field input:focus-visible { border-color: #fff; outline: none; }"
+    },
+    {
+      "name": "Sheet",
+      "kind": "card",
+      "refersTo": "sheet",
+      "description": "Call details, device choice and warnings.",
+      "html": "<dl class=\"ds-sheet\"><dt>Frames sent</dt><dd>0</dd><dt>Speaker</dt><dd>System default</dd></dl>",
+      "css": ".ds-sheet { display: grid; grid-template-columns: auto auto; gap: 4px 16px; margin: 0; padding: 16px; border-radius: 16px; background: #141414; color: #fff; font-family: -apple-system, 'Segoe UI', sans-serif; font-size: 14px; } .ds-sheet dt { font-size: 12px; color: #b0b0b0; } .ds-sheet dd { margin: 0; }"
+    },
+    {
+      "name": "Full-screen Dock",
+      "kind": "custom",
+      "description": "Horizontal capsule shown while the pointer is at the bottom centre.",
+      "html": "<div class=\"ds-dock\"><button aria-label=\"Mute\"><svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"9\" y=\"3\" width=\"6\" height=\"11\" rx=\"3\"/><path d=\"M5 11a7 7 0 0 0 14 0M12 18v3\"/></svg></button><button class=\"ds-end\" aria-label=\"Leave the channel\"><svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M3 15v-3c5-5 13-5 18 0v3l-4-1v-3c-3-1-7-1-10 0v3zM5 19h14\"/></svg></button></div>",
+      "css": ".ds-dock { display: inline-flex; gap: 8px; padding: 12px; border-radius: 38px; background: rgba(0,0,0,.75); box-shadow: 0 6px 24px rgba(0,0,0,.55); } .ds-dock button { width: 52px; height: 52px; border: 0; border-radius: 50%; background: #fff; color: #000; display: inline-flex; align-items: center; justify-content: center; } .ds-dock .ds-end { background: #e5484d; color: #fff; } .ds-dock button:hover, .ds-dock button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Picture Owns the Window",
+    "overview": "The shared screen is the content. It is contain-fitted to the whole window on pure black, and every control, name and warning floats on top of it. There is no sidebar, no toolbar and no permanent frame. When the pointer rests, the floating layer gets out of the way.\n\nThe chrome is quiet and high in contrast: solid white round buttons with black glyphs, translucent black trays, white text in the platform's own interface font, and one red. The product must not look like Discord, look flashy or neon, look like a corporate meeting tool, or look like a plain grey utility.",
+    "keyCharacteristics": [
+      "Pure black stage, media edge to edge",
+      "Floating controls over a soft bottom scrim",
+      "White round glyph buttons, one red for leave and muted",
+      "Platform system font at a single weight",
+      "State shown by shape and words as well as colour"
+    ],
+    "rules": [
+      {
+        "name": "The One Red Rule",
+        "body": "Red means leaving, microphone off, stopping a share, or an error. It is never decoration or branding.",
+        "section": "colors"
+      },
+      {
+        "name": "The Never Colour Alone Rule",
+        "body": "Every coloured state also changes its glyph or says so in words (\"muted\", \"Mic off\", a slashed microphone).",
+        "section": "colors"
+      }
+    ],
+    "dos": [
+      "**Do** give the picture the whole window and float controls on it.",
+      "**Do** put text that sits over the picture on a translucent black or panel surface.",
+      "**Do** make call actions white circles with a tooltip and screen reader name.",
+      "**Do** pair every coloured state with a glyph change or words.",
+      "**Do** keep warnings and errors visible when the controls are hidden.",
+      "**Do** use the platform interface font."
+    ],
+    "donts": [
+      "**Don't** add a sidebar or a toolbar that takes space from the picture.",
+      "**Don't** make it look like Discord, flashy or neon, a corporate meeting tool, or a plain grey utility.",
+      "**Don't** add a second accent colour or use red for decoration.",
+      "**Don't** show state by colour alone.",
+      "**Don't** add shadows to surfaces other than the full-screen dock."
+    ]
+  }
+}

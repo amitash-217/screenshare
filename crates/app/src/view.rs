@@ -1,18 +1,24 @@
-//! The two screens: joining, and the call (with its full-screen view of the shared picture).
+//! The two screens: joining, and the call, where the shared picture fills the window and everything floats on it.
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use client::audio::device;
 use client::session::{Cmd, State};
-use eframe::egui::{self, Align, Align2, Color32, CornerRadius, Layout, RichText, Stroke, ViewportCommand};
+use eframe::egui::{self, Align2, Color32, CornerRadius, RichText, Stroke, ViewportCommand};
 use egui_phosphor::regular as icon;
 
-use crate::theme::{self, ACCENT, DANGER, DANGER_FILL, LIVE, MUTED_TEXT, PANEL, RAISED, STAGE, TEXT, WARN};
+use crate::theme::{self, DANGER, MUTED_TEXT, PANEL, RED, STAGE, TEXT, WARN};
 use crate::{save_settings, App};
 
 const DEFAULT_DEVICE: &str = "System default";
 /// In full screen the controls appear when the pointer is in this area at the bottom centre.
 const REVEAL: egui::Vec2 = egui::vec2(480.0, 120.0);
+/// In the window, the floating controls fade after this long without pointer movement over a picture.
+const IDLE: f32 = 3.0;
+const ROUND: f32 = 52.0;
+/// Audio and details are used rarely, so they are smaller than the call controls.
+const SMALL: f32 = 40.0;
+const NOTICE_TIME: Duration = Duration::from_secs(8);
 
 #[derive(Default)]
 pub struct ViewState {
@@ -21,6 +27,8 @@ pub struct ViewState {
     os_full_screen: bool,
     audio_open: bool,
     details_open: bool,
+    notice_since: Option<Instant>,
+    mic_key: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -34,54 +42,90 @@ fn device_combo(ui: &mut egui::Ui, id: &str, choice: &mut Option<String>, names:
     });
 }
 
+fn round_widgets(ui: &mut egui::Ui, radius: u8) {
+    let w = &mut ui.visuals_mut().widgets;
+    for s in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] { s.corner_radius = CornerRadius::same(radius); }
+}
+
+/// Square-cornered, so it does not read as a radio dot among the pills.
+fn checkbox(ui: &mut egui::Ui, on: &mut bool, label: &str) {
+    ui.scope(|ui| {
+        round_widgets(ui, 3);
+        ui.checkbox(on, label);
+    });
+}
+
 fn field_label(ui: &mut egui::Ui, text: &str) {
     ui.add_space(8.0);
     ui.label(RichText::new(text).small().color(MUTED_TEXT));
 }
 
-/// An icon-only button. `name` is its tooltip and what a screen reader says.
-fn icon_button(ui: &mut egui::Ui, glyph: &str, name: &str, fill: Option<Color32>, ink: Option<Color32>, enabled: bool) -> bool {
-    let mut text = RichText::new(glyph).size(20.0);
-    if let Some(c) = ink.or(fill.map(|_| Color32::WHITE)) { text = text.color(c); }
-    let mut button = egui::Button::new(text).min_size(egui::vec2(48.0, 36.0));
-    if let Some(f) = fill { button = button.fill(f); }
+/// A round control. White with a black glyph; `ink` colours the glyph, `fill` the circle; `on` inverts it while its
+/// panel is open. `name` is its tooltip and what a screen reader says.
+#[allow(clippy::too_many_arguments)]
+fn round_button(ui: &mut egui::Ui, glyph: &str, name: &str, fill: Option<Color32>, ink: Option<Color32>, on: bool, enabled: bool, size: f32) -> bool {
+    let (mut back, mut fore) = (fill.unwrap_or(Color32::WHITE), ink.unwrap_or(if fill.is_some() { Color32::WHITE } else { Color32::BLACK }));
+    if on { (back, fore) = (PANEL, TEXT); }
+    let mut button = egui::Button::new(RichText::new(glyph).size(if size < ROUND { 18.0 } else { 22.0 }).color(fore))
+        .min_size(egui::Vec2::splat(size)).corner_radius(CornerRadius::same((size / 2.0) as u8)).fill(back);
+    if on { button = button.stroke(Stroke::new(2.0, TEXT)); }
     let r = ui.add_enabled(enabled, button);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name));
+    if r.hovered() || r.has_focus() { ui.painter().circle_stroke(r.rect.center(), size / 2.0 + 3.0, Stroke::new(2.0, TEXT)); }
     r.on_hover_text(name).clicked()
 }
 
-fn icon_toggle(ui: &mut egui::Ui, on: &mut bool, glyph: &str, name: &str) {
-    let mut button = egui::Button::new(RichText::new(glyph).size(20.0)).min_size(egui::vec2(48.0, 36.0));
-    if *on { button = button.fill(ACCENT); }
-    let r = ui.add(button);
-    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, *on, name));
-    if r.on_hover_text(name).clicked() { *on = !*on; }
+/// Mute, share and full screen: the same buttons in the rail and over the full-screen picture.
+fn call_buttons(ui: &mut egui::Ui, st: &State, can_full: bool, full_screen: bool, act: &mut Actions) {
+    act.mute |= if st.muted { round_button(ui, icon::MICROPHONE_SLASH, "Microphone is off (M). Unmute", None, Some(RED), false, true, ROUND) }
+        else { round_button(ui, icon::MICROPHONE, "Microphone is on (M). Mute", None, None, false, true, ROUND) };
+    act.share |= if st.sharing { round_button(ui, icon::STOP, "Stop sharing", None, Some(RED), false, st.connected, ROUND) }
+        else { round_button(ui, icon::MONITOR_ARROW_UP, "Share screen", None, None, false, st.connected, ROUND) };
+    if can_full || full_screen {
+        let (glyph, name) = if full_screen { (icon::CORNERS_IN, "Exit full screen (Esc)") } else { (icon::CORNERS_OUT, "Full screen (F or double-click)") };
+        act.full_screen |= round_button(ui, glyph, name, None, None, false, true, ROUND);
+    }
 }
 
-/// Mute, share and full screen: the same buttons in the bar and over the full-screen picture.
-fn call_buttons(ui: &mut egui::Ui, st: &State, has_picture: bool, full_screen: bool, act: &mut Actions) {
-    act.mute |= if st.muted { icon_button(ui, icon::MICROPHONE_SLASH, "Microphone is off. Unmute", None, Some(DANGER), true) }
-        else { icon_button(ui, icon::MICROPHONE, "Microphone is on. Mute", None, None, true) };
-    act.share |= if st.sharing { icon_button(ui, icon::STOP, "Stop sharing", None, Some(DANGER), st.connected) }
-        else { icon_button(ui, icon::MONITOR_ARROW_UP, "Share screen", Some(ACCENT), None, st.connected) };
-    if has_picture || full_screen {
-        let (glyph, name) = if full_screen { (icon::CORNERS_IN, "Exit full screen (Esc)") } else { (icon::CORNERS_OUT, "Full screen (F or double-click)") };
-        act.full_screen |= icon_button(ui, glyph, name, None, None, true);
-    }
+fn leave_button(ui: &mut egui::Ui) -> bool {
+    round_button(ui, icon::PHONE_DISCONNECT, "Leave the channel", Some(RED), None, false, true, ROUND)
+}
+
+/// A soft black gradient under the floating names and buttons, so they read over any picture.
+fn scrim(ui: &egui::Ui, rect: egui::Rect, opacity: f32) {
+    let mut mesh = egui::Mesh::default();
+    let dark = Color32::from_black_alpha((220.0 * opacity) as u8);
+    let top = rect.bottom() - 240.0;
+    for (pos, c) in [(egui::pos2(rect.left(), top), Color32::TRANSPARENT), (egui::pos2(rect.right(), top), Color32::TRANSPARENT),
+                     (rect.right_bottom(), dark), (rect.left_bottom(), dark)] { mesh.colored_vertex(pos, c); }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    ui.painter().add(egui::Shape::mesh(mesh));
+}
+
+fn float(ctx: &egui::Context, id: &str, anchor: Align2, offset: [f32; 2], opacity: f32, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Area::new(egui::Id::new(id)).anchor(anchor, offset).show(ctx, |ui| {
+        ui.set_opacity(opacity);
+        add(ui);
+    });
+}
+
+fn sheet() -> egui::Frame {
+    egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(16)).inner_margin(16)
 }
 
 fn reveals_controls(pointer: egui::Pos2, screen: egui::Rect) -> bool {
     pointer.y > screen.bottom() - REVEAL.y && (pointer.x - screen.center().x).abs() < REVEAL.x / 2.0
 }
 
-/// The picture, as large as fits, centred. Returns true when double-clicked.
-fn picture(ui: &mut egui::Ui, texture: &egui::TextureHandle) -> bool {
+/// The picture, as large as fits, centred. The response covers the whole area, for clicks around the controls.
+fn picture(ui: &mut egui::Ui, texture: &egui::TextureHandle) -> egui::Response {
     let area = ui.available_rect_before_wrap();
     let size = texture.size_vec2();
     let k = (area.width() / size.x).min(area.height() / size.y).max(0.01);
     let rect = egui::Rect::from_center_size(area.center(), size * k);
     ui.painter().image(texture.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-    ui.allocate_rect(area, egui::Sense::click()).double_clicked()
+    ui.allocate_rect(area, egui::Sense::click())
 }
 
 fn centred_message(ui: &mut egui::Ui, title: &str, detail: &str) {
@@ -98,13 +142,13 @@ impl App {
         if std::mem::take(&mut self.view).full_screen { ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false)); }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(STAGE)).show(root, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                const WIDTH: f32 = 380.0;
-                ui.add_space(((ui.available_height() - 640.0) * 0.5).max(16.0));
+                const WIDTH: f32 = 360.0;
+                ui.add_space((ui.available_height() - 648.0).max(16.0));
                 ui.horizontal(|ui| {
-                    ui.add_space(((ui.available_width() - WIDTH - 56.0) * 0.5).max(0.0));
-                    egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(12)).inner_margin(24).show(ui, |ui| {
+                    ui.add_space(48.0);
+                    ui.vertical(|ui| {
                         ui.set_width(WIDTH);
-                        ui.vertical(|ui| self.join_form(ui, &ctx, WIDTH));
+                        self.join_form(ui, &ctx, WIDTH);
                     });
                 });
                 ui.add_space(16.0);
@@ -114,30 +158,32 @@ impl App {
     }
 
     fn join_form(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, width: f32) {
-        ui.label(RichText::new("Join a channel").heading().color(TEXT));
+        // Pills, to match the round call controls.
+        round_widgets(ui, 18);
+        ui.label(RichText::new("Screen Share").size(40.0).color(TEXT));
         ui.label(RichText::new("Private voice and screen share, up to 4 people").color(MUTED_TEXT));
         ui.add_space(8.0);
-        let text = |v| egui::TextEdit::singleline(v).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(12, 8));
+        let text = |v| egui::TextEdit::singleline(v).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(16, 8));
         field_label(ui, "Server address");
         ui.add(text(&mut self.settings.server).hint_text("ws://192.168.1.10:8080/ws"));
         field_label(ui, "Channel");
         ui.add(text(&mut self.settings.channel).hint_text("general"));
         field_label(ui, "Your token");
         ui.add(text(&mut self.settings.token).password(!self.show_token));
-        ui.checkbox(&mut self.show_token, "Show token");
+        checkbox(ui, &mut self.show_token, "Show token");
         field_label(ui, "Microphone");
         device_combo(ui, "join-mic", &mut self.settings.input, &self.devs.inputs, width);
         field_label(ui, "Speaker");
         device_combo(ui, "join-speaker", &mut self.settings.output, &self.devs.outputs, width);
         if cfg!(target_os = "macos") {
-            ui.checkbox(&mut self.settings.echo_cancellation, "Echo cancellation (turn off with headphones)");
+            checkbox(ui, &mut self.settings.echo_cancellation, "Echo cancellation (turn off with headphones)");
         } else {
             ui.label(RichText::new("No echo cancellation on this system: use headphones").small().color(MUTED_TEXT));
         }
         ui.add_space(12.0);
         if let Some(e) = &self.error { ui.colored_label(DANGER, e); }
         let ready = !self.settings.server.is_empty() && !self.settings.channel.is_empty() && !self.settings.token.is_empty();
-        let join = ui.add_enabled_ui(ready, |ui| ui.add_sized([width, 36.0], theme::filled("Join", ACCENT))).inner.clicked();
+        let join = ui.add_enabled_ui(ready, |ui| ui.add_sized([width, 40.0], theme::primary("Join"))).inner.clicked();
         let enter = ready && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if join || enter { self.join(ctx); }
         ui.add_space(4.0);
@@ -157,6 +203,19 @@ impl App {
         // Full screen is for watching someone else: not for your own preview, and not without a picture.
         let can_full = tex.is_some() && !st.sharing;
         let (toggle_key, escape) = ctx.input(|i| (i.key_pressed(egui::Key::F), i.key_pressed(egui::Key::Escape)));
+        // Plain M only: Cmd+M and Ctrl+M belong to the system.
+        if ctx.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::M)) { (act.mute, self.view.mic_key) = (true, Some(Instant::now())); }
+        // The controls may be hidden, so say what the key did.
+        if self.view.mic_key.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+            float(&ctx, "mic-key", Align2::CENTER_TOP, [0.0, 64.0], 1.0, |ui| {
+                sheet().show(ui, |ui| ui.label(RichText::new(if st.muted { "Mic off" } else { "Mic on" }).color(TEXT)));
+            });
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+        // Esc closes an open panel before it does anything else.
+        let panel_open = self.view.audio_open || self.view.details_open;
+        if escape && panel_open { (self.view.audio_open, self.view.details_open) = (false, false); }
+        let escape = escape && !panel_open;
         if (toggle_key && can_full) || (escape && self.view.full_screen) || (self.view.full_screen && !can_full) { act.full_screen = true; }
 
         let os = ctx.input(|i| i.viewport().fullscreen);
@@ -164,101 +223,139 @@ impl App {
         self.view.os_full_screen = os == Some(true);
 
         if self.view.full_screen {
+            // Panels are not drawn here, so they must not stay open and eat Esc.
+            (self.view.audio_open, self.view.details_open) = (false, false);
             let problem = audio.warning.as_ref().map(|w| format!("No audio: {w}")).or_else(|| st.reconnecting.as_ref().map(|_| "Connection lost. Reconnecting…".to_string()));
             full_screen(root, &st, tex.as_ref(), problem, &mut act);
         } else {
             let mut warnings: Vec<(Color32, String)> = vec![];
             if let Some(why) = &st.reconnecting { warnings.push((WARN, format!("Connection lost ({why}). Reconnecting…"))); }
             if let Some(w) = &audio.warning { warnings.push((DANGER, format!("No audio: {w}. Pick another device with the speaker button."))); }
+            if self.notice.is_some() && self.view.notice_since.get_or_insert_with(Instant::now).elapsed() > NOTICE_TIME { self.notice = None; }
+            if self.notice.is_none() { self.view.notice_since = None; }
             if let Some(n) = &self.notice { warnings.push((WARN, n.clone())); }
             if let Some(e) = &self.error { warnings.push((DANGER, e.clone())); }
-            if c.wanted_aec && !st.aec_active { warnings.push((MUTED_TEXT, "No echo cancellation here: use headphones".into())); }
-            else if !c.wanted_aec { warnings.push((MUTED_TEXT, "Echo cancellation is off: use headphones".into())); }
 
-            egui::Panel::left("members").exact_size(220.0).resizable(false).frame(egui::Frame::new().fill(PANEL).inner_margin(16)).show(root, |ui| {
-                ui.label(RichText::new(format!("# {}", self.settings.channel)).heading().color(TEXT));
-                let (dot, text) = if st.connected { (LIVE, "Connected") } else if st.reconnecting.is_some() { (WARN, "Reconnecting") } else { (MUTED_TEXT, "Connecting") };
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 16.0), egui::Sense::hover());
-                    ui.painter().circle_filled(r.center(), 4.0, dot);
-                    ui.label(RichText::new(text).color(MUTED_TEXT));
-                });
-                ui.add_space(16.0);
-                for m in &st.members {
-                    ui.horizontal(|ui| {
-                        // Filled: microphone on. Ring: muted.
-                        let (r, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
-                        ui.painter().circle_filled(r.center(), 14.0, RAISED);
-                        let initial: String = m.name.chars().take(1).flat_map(char::to_uppercase).collect();
-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, initial, egui::FontId::proportional(12.0), TEXT);
-                        if !m.muted { ui.painter().circle_stroke(r.center(), 14.0, Stroke::new(2.0, LIVE)); }
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            ui.add(egui::Label::new(RichText::new(&m.name).color(TEXT)).truncate());
-                            let status = match (m.sharing, m.muted) { (true, true) => "sharing, muted", (true, false) => "sharing", (false, true) => "muted", _ => "mic on" };
-                            ui.label(RichText::new(status).small().color(MUTED_TEXT));
-                        });
-                    });
+            let sharer = st.members.iter().find(|m| m.sharing).map_or("Someone", |m| m.name.as_str());
+            let screen = ctx.content_rect();
+            // Over a picture the controls get out of the way once the pointer rests away from them.
+            let (pointer, idle) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.time_since_last_movement()));
+            let on_controls = pointer.is_some_and(|p| p.x > screen.right() - 104.0 || p.y > screen.bottom() - 160.0);
+            // Tab brings faded controls back, and they stay while one of them has the keyboard.
+            let keyboard = ctx.input(|i| i.key_down(egui::Key::Tab)) || ctx.memory(|m| m.focused().is_some());
+            let show = tex.is_none() || keyboard || idle < IDLE || on_controls || self.view.audio_open || self.view.details_open;
+            let opacity = ctx.animate_bool(egui::Id::new("floating"), show);
+
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(STAGE)).show(root, |ui| {
+                let background = match &tex {
+                    Some(t) => {
+                        let r = picture(ui, t);
+                        if r.double_clicked() && can_full { act.full_screen = true; }
+                        r
+                    }
+                    None => ui.interact(ui.max_rect(), egui::Id::new("background"), egui::Sense::click()),
+                };
+                // Clicking outside a panel closes it.
+                if background.clicked() { (self.view.audio_open, self.view.details_open) = (false, false); }
+                match &tex {
+                    Some(_) => {}
+                    None if st.sharing || someone_else_shares => centred_message(ui, "Waiting for the picture…", "It appears with the next complete frame"),
+                    None => centred_message(ui, "Nobody is sharing", "The screen button on the right shows yours"),
                 }
+                if opacity > 0.0 { scrim(ui, screen, opacity); }
             });
 
-            egui::Panel::bottom("controls").frame(egui::Frame::new().fill(PANEL).inner_margin(12)).show(root, |ui| {
-                for (colour, text) in &warnings { ui.colored_label(*colour, text); }
-                if self.view.audio_open {
-                    let before = (self.settings.input.clone(), self.settings.output.clone());
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Microphone").color(MUTED_TEXT));
-                        device_combo(ui, "call-mic", &mut self.settings.input, &self.devs.inputs, 230.0);
-                        ui.label(RichText::new("Speaker").color(MUTED_TEXT));
-                        device_combo(ui, "call-speaker", &mut self.settings.output, &self.devs.outputs, 230.0);
-                    });
-                    if (&self.settings.input, &self.settings.output) != (&before.0, &before.1) {
-                        c.devices.switch(self.settings.input.as_deref(), self.settings.output.as_deref());
-                        save_settings(&self.settings);
+            // Warnings stay even when the controls have faded.
+            if !warnings.is_empty() {
+                float(&ctx, "warnings", Align2::CENTER_TOP, [0.0, 16.0], 1.0, |ui| {
+                    sheet().show(ui, |ui| for (colour, text) in &warnings { ui.colored_label(*colour, text); });
+                });
+            }
+            if opacity > 0.0 {
+                let channel = self.settings.channel.clone();
+                float(&ctx, "channel", Align2::LEFT_TOP, [24.0, 16.0], opacity, |ui| {
+                    let state = if st.connected { "connected" } else if st.reconnecting.is_some() { "reconnecting" } else { "connecting" };
+                    egui::Frame::new().fill(Color32::from_black_alpha(160)).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::symmetric(12, 4))
+                        .show(ui, |ui| ui.label(RichText::new(format!("{channel}, {state}")).color(TEXT)));
+                });
+                float(&ctx, "people", Align2::LEFT_BOTTOM, [24.0, -24.0], opacity, |ui| {
+                    egui::Frame::new().fill(Color32::from_black_alpha(170)).corner_radius(CornerRadius::same(16)).inner_margin(12).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    if tex.is_some() {
+                        let title = if st.sharing { "You are sharing".to_string() } else { format!("{sharer}'s screen") };
+                        ui.add(egui::Label::new(RichText::new(title).heading().color(TEXT)).extend());
                     }
-                }
-                if self.view.details_open {
-                    let r = st.rx;
-                    let echo = match (st.aec_active, st.aec_erle_db, st.aec_delay_ms) {
-                        (true, e, d) => format!("on, {} dB removed, {} ms delay", e.map_or("-".into(), |x| format!("{x:.0}")), d.map_or("-".into(), |x| x.to_string())),
-                        (false, ..) => "off".into(),
-                    };
-                    let rows = [
-                        ("Frames sent", st.frames_sent.to_string()), ("Audio buffer, frames", r.target.to_string()),
-                        ("Frames filled in", r.concealed.to_string()), ("Frames recovered", r.recovered.to_string()),
-                        ("Frames too late", r.late.to_string()), ("Audio glitches", device::GLITCHES.load(Relaxed).to_string()),
-                        ("Microphone", audio.input_name.clone()), ("Speaker", audio.output_name.clone()),
-                        ("Echo cancellation", echo),
-                    ];
-                    egui::Grid::new("details").num_columns(4).spacing([16.0, 4.0]).min_row_height(16.0).show(ui, |ui| {
-                        for (i, (label, value)) in rows.iter().enumerate() {
-                            ui.label(RichText::new(*label).small().color(MUTED_TEXT));
-                            ui.label(RichText::new(value).monospace().color(TEXT));
-                            if i % 2 == 1 { ui.end_row(); }
+                    for m in &st.members {
+                        let (glyph, ink, mic) = if m.muted { (icon::MICROPHONE_SLASH, DANGER, "muted") } else { (icon::MICROPHONE, TEXT, "mic on") };
+                        let sharing = if m.sharing { ", sharing" } else { "" };
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(glyph).color(ink));
+                            ui.add(egui::Label::new(RichText::new(format!("{}  {mic}{sharing}", m.name)).color(TEXT)).extend());
+                        });
+                    }
+                    });
+                });
+                float(&ctx, "rail", Align2::RIGHT_BOTTOM, [-24.0, -24.0], opacity, |ui| {
+                    ui.spacing_mut().item_spacing.y = 12.0;
+                    egui::Frame::new().fill(Color32::from_black_alpha(140)).corner_radius(CornerRadius::same(36)).inner_margin(8).show(ui, |ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.set_width(ROUND);
+                        call_buttons(ui, &st, can_full, false, &mut act);
+                        if round_button(ui, icon::SPEAKER_HIGH, "Audio devices", None, None, self.view.audio_open, true, SMALL) {
+                            self.view.audio_open = !self.view.audio_open;
+                            self.view.details_open = false;
+                        }
+                        if round_button(ui, icon::INFO, "Call details", None, None, self.view.details_open, true, SMALL) {
+                            self.view.details_open = !self.view.details_open;
+                            self.view.audio_open = false;
+                        }
+                        act.leave |= leave_button(ui);
+                    });
+                    });
+                });
+            }
+            if self.view.audio_open {
+                float(&ctx, "audio", Align2::RIGHT_BOTTOM, [-112.0, -24.0], 1.0, |ui| {
+                    sheet().show(ui, |ui| {
+                        let before = (self.settings.input.clone(), self.settings.output.clone());
+                        field_label(ui, "Microphone");
+                        device_combo(ui, "call-mic", &mut self.settings.input, &self.devs.inputs, 280.0);
+                        field_label(ui, "Speaker");
+                        device_combo(ui, "call-speaker", &mut self.settings.output, &self.devs.outputs, 280.0);
+                        if (&self.settings.input, &self.settings.output) != (&before.0, &before.1) {
+                            c.devices.switch(self.settings.input.as_deref(), self.settings.output.as_deref());
+                            save_settings(&self.settings);
                         }
                     });
-                }
-                ui.horizontal(|ui| {
-                    call_buttons(ui, &st, can_full, false, &mut act);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        act.leave |= icon_button(ui, icon::PHONE_DISCONNECT, "Leave the channel", Some(DANGER_FILL), None, true);
-                        icon_toggle(ui, &mut self.view.details_open, icon::INFO, "Call details");
-                        icon_toggle(ui, &mut self.view.audio_open, icon::SPEAKER_HIGH, "Audio devices");
+                });
+            }
+            if self.view.details_open {
+                let r = st.rx;
+                let echo = match (st.aec_active, st.aec_erle_db, st.aec_delay_ms) {
+                    (true, e, d) => format!("on, {} dB removed, {} ms delay", e.map_or("-".into(), |x| format!("{x:.0}")), d.map_or("-".into(), |x| x.to_string())),
+                    (false, ..) => "off".into(),
+                };
+                let rows = [
+                    ("Frames sent", st.frames_sent.to_string()), ("Audio buffer, frames", r.target.to_string()),
+                    ("Frames filled in", r.concealed.to_string()), ("Frames recovered", r.recovered.to_string()),
+                    ("Frames too late", r.late.to_string()), ("Audio glitches", device::GLITCHES.load(Relaxed).to_string()),
+                    ("Microphone", audio.input_name.clone()), ("Speaker", audio.output_name.clone()),
+                    ("Echo cancellation", echo),
+                ];
+                float(&ctx, "details", Align2::RIGHT_BOTTOM, [-112.0, -24.0], 1.0, |ui| {
+                    sheet().show(ui, |ui| {
+                        egui::Grid::new("details").num_columns(2).spacing([16.0, 4.0]).min_row_height(16.0).show(ui, |ui| {
+                            for (label, value) in &rows {
+                                ui.label(RichText::new(*label).small().color(MUTED_TEXT));
+                                let text = RichText::new(value).color(TEXT);
+                                let text = if value.parse::<u64>().is_ok() { text.monospace() } else { text };
+                                ui.add(egui::Label::new(text).extend());
+                                ui.end_row();
+                            }
+                        });
                     });
                 });
-            });
-
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(STAGE).inner_margin(12)).show(root, |ui| {
-                let sharer = st.members.iter().find(|m| m.sharing).map_or("Someone", |m| m.name.as_str());
-                match &tex {
-                    Some(t) => {
-                        ui.label(RichText::new(if st.sharing { "You are sharing. This is what the others see.".to_string() } else { format!("{sharer}'s screen") }).color(MUTED_TEXT));
-                        if picture(ui, t) && can_full { act.full_screen = true; }
-                    }
-                    None if st.sharing || someone_else_shares => centred_message(ui, "Waiting for the picture…", "It appears with the next complete frame"),
-                    None => centred_message(ui, "Nobody is sharing", "Press the screen button below to show yours"),
-                }
-            });
+            }
         }
 
         if act.mute { let _ = c.handle.cmd.send(Cmd::Mute(!st.muted)); }
@@ -281,7 +378,7 @@ impl App {
 fn full_screen(root: &mut egui::Ui, st: &State, tex: Option<&egui::TextureHandle>, problem: Option<String>, act: &mut Actions) {
     let ctx = root.ctx().clone();
     egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(root, |ui| {
-        if let Some(t) = tex { if picture(ui, t) { act.full_screen = true; } }
+        if let Some(t) = tex { if picture(ui, t).double_clicked() { act.full_screen = true; } }
     });
     // A frozen picture or silence must be explained even while the controls are hidden.
     if let Some(p) = problem {
@@ -296,12 +393,12 @@ fn full_screen(root: &mut egui::Ui, st: &State, tex: Option<&egui::TextureHandle
     if opacity > 0.0 {
         egui::Area::new("full-screen-controls".into()).anchor(Align2::CENTER_BOTTOM, [0.0, -24.0]).show(&ctx, |ui| {
             ui.set_opacity(opacity);
-            egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same(12)).inner_margin(12)
+            egui::Frame::new().fill(Color32::from_black_alpha(190)).corner_radius(CornerRadius::same(38)).inner_margin(12)
                 .shadow(egui::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(140) })
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         call_buttons(ui, st, tex.is_some(), true, act);
-                        act.leave |= icon_button(ui, icon::PHONE_DISCONNECT, "Leave the channel", Some(DANGER_FILL), None, true);
+                        act.leave |= leave_button(ui);
                     });
                 });
         });

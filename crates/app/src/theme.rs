@@ -1,19 +1,17 @@
-//! One dark theme for macOS and Windows. Dark because the shared screen is the content and the chrome should recede.
+//! One black theme for macOS and Windows: the shared screen is the content and everything else floats on it.
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle};
 
-pub const STAGE: Color32 = Color32::from_rgb(11, 12, 14);
-pub const PANEL: Color32 = Color32::from_rgb(22, 24, 28);
-pub const RAISED: Color32 = Color32::from_rgb(34, 37, 43);
-pub const HOVER: Color32 = Color32::from_rgb(45, 49, 57);
-pub const LINE: Color32 = Color32::from_rgb(48, 52, 60);
-pub const TEXT: Color32 = Color32::from_rgb(232, 234, 238);
-pub const MUTED_TEXT: Color32 = Color32::from_rgb(158, 164, 175);
-/// The one accent: primary actions, focus, and "this is on".
-pub const ACCENT: Color32 = Color32::from_rgb(34, 122, 108);
-pub const LIVE: Color32 = Color32::from_rgb(64, 201, 159);
-pub const WARN: Color32 = Color32::from_rgb(235, 178, 82);
-pub const DANGER: Color32 = Color32::from_rgb(240, 112, 104);
-pub const DANGER_FILL: Color32 = Color32::from_rgb(166, 52, 52);
+pub const STAGE: Color32 = Color32::BLACK;
+pub const PANEL: Color32 = Color32::from_rgb(20, 20, 20);
+pub const RAISED: Color32 = Color32::from_rgb(34, 34, 34);
+pub const HOVER: Color32 = Color32::from_rgb(52, 52, 52);
+pub const LINE: Color32 = Color32::from_rgb(64, 64, 64);
+pub const TEXT: Color32 = Color32::WHITE;
+pub const MUTED_TEXT: Color32 = Color32::from_rgb(176, 176, 176);
+pub const WARN: Color32 = Color32::from_rgb(255, 196, 92);
+/// The one colour: leaving, a muted microphone, and errors.
+pub const RED: Color32 = Color32::from_rgb(229, 72, 77);
+pub const DANGER: Color32 = Color32::from_rgb(255, 128, 132);
 
 /// The platform's own interface font; egui's built-in one stays as the fallback for missing glyphs.
 fn system_font() -> Option<Vec<u8>> {
@@ -51,18 +49,18 @@ pub fn apply(ctx: &egui::Context) {
         v.override_text_color = None;
         v.panel_fill = PANEL;
         v.window_fill = RAISED;
-        v.extreme_bg_color = STAGE; // text fields
+        v.extreme_bg_color = RAISED; // text fields
         v.weak_text_color = Some(MUTED_TEXT);
-        v.selection.bg_fill = ACCENT;
+        v.selection.bg_fill = LINE;
         v.selection.stroke = Stroke::new(1.0, TEXT);
-        v.text_cursor.stroke = Stroke::new(2.0, LIVE);
-        v.hyperlink_color = LIVE;
+        v.text_cursor.stroke = Stroke::new(2.0, TEXT);
+        v.hyperlink_color = TEXT;
         let radius = CornerRadius::same(5);
         for (w, fill, edge) in [
             (&mut v.widgets.noninteractive, PANEL, LINE),
             (&mut v.widgets.inactive, RAISED, Color32::TRANSPARENT),
             (&mut v.widgets.hovered, HOVER, MUTED_TEXT),
-            (&mut v.widgets.active, HOVER, LIVE),
+            (&mut v.widgets.active, HOVER, TEXT),
             (&mut v.widgets.open, HOVER, LINE),
         ] {
             w.bg_fill = fill;
@@ -76,7 +74,7 @@ pub fn apply(ctx: &egui::Context) {
     });
 }
 
-/// A button that stands out: `fill` is `ACCENT` for the main action, `DANGER_FILL` for leaving.
-pub fn filled(text: &str, fill: Color32) -> egui::Button<'_> {
-    egui::Button::new(egui::RichText::new(text).color(Color32::WHITE)).fill(fill)
+/// The main action: white with black text.
+pub fn primary(text: &str) -> egui::Button<'_> {
+    egui::Button::new(egui::RichText::new(text).color(Color32::BLACK)).fill(Color32::WHITE)
 }

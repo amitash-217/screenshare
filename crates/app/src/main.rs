@@ -65,7 +65,6 @@ struct Call {
     handle: Handle,
     share: share::Share,
     devices: device::Running,
-    wanted_aec: bool,
 }
 
 struct App {
@@ -120,7 +119,7 @@ impl App {
         let handle = session::spawn(Options { server: s.server, channel: s.channel, token: s.token, local_ip, capture: cap_rx, playout: play_tx, aec, video });
         // Join muted; the user turns the microphone on. Queued before the media connects, so nothing is sent first.
         let _ = handle.cmd.send(Cmd::Mute(true));
-        self.call = Some(Call { handle, share, devices, wanted_aec: s.echo_cancellation });
+        self.call = Some(Call { handle, share, devices });
     }
 
     fn leave(&mut self) {
@@ -168,7 +167,7 @@ impl eframe::App for App {
 
 fn main() -> eframe::Result {
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1040.0, 680.0]).with_min_inner_size([720.0, 520.0]).with_title("Screen Share"),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1040.0, 680.0]).with_min_inner_size([720.0, 600.0]).with_title("Screen Share"),
         ..Default::default()
     };
     eframe::run_native("Screen Share", opts, Box::new(|cc| { theme::apply(&cc.egui_ctx); Ok(Box::new(App::new())) }))
