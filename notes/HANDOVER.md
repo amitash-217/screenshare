@@ -22,7 +22,7 @@ A native, low-latency screen share and voice application in Rust for macOS and W
 - Only stop processes you started, by PID.
 
 ## 3. Environment and build notes
-- On a Windows PC (not tried yet): the CI uses the MSVC toolchain, so expect to need Rust (`x86_64-pc-windows-msvc`), Visual Studio Build Tools with C++, and CMake. The echo canceller also needs `meson` and `ninja`, and does not build there (see `notes/step-5a.md`). `cargo test -p client` and `cargo run -p winvideo --bin winenc -- --out win.h264` are what passes in CI. The paths below are for the Mac.
+- On a Windows PC (not tried yet): the CI uses the MSVC toolchain, so expect to need Rust (`x86_64-pc-windows-msvc`), Visual Studio Build Tools with C++, and CMake. The echo canceller is macOS-only (see `notes/step-5a.md`). The paths below are for the Mac.
 - macOS (Apple silicon), Rust 1.94.1. Because of that, `eframe` is pinned to 0.35 (0.36 and later need rustc 1.95).
 - `.cargo/config.toml` sets `LIBOPUS_NO_PKG=1` and `CMAKE_POLICY_VERSION_MINIMUM=3.5` (needed to build libopus from source).
 - The echo canceller (`webrtc-audio-processing`, bundled) and therefore the **app** need `meson` and `ninja`. They live in a virtualenv at `/private/tmp/claude-501/s/022136612416/scratchpad/buildtools/bin` (scratch space, may be cleared; recreate with `python3 -m venv` and `pip install meson ninja`). Use: `export PATH=<that dir>:$PATH` before `cargo build -p app` or any `--features aec` command.
@@ -42,7 +42,7 @@ scripts/                 call-test.sh, video-test.sh, test-sfu.toml (test tokens
 deploy/sfu.example.toml  example server config
 spikes/                  str0m-loopback (step 1a probe), apm-probe (echo canceller probe); own workspaces
 notes/                   step-*.md for each step (latest: step-5a.md), this file
-.github/workflows/ci.yml Windows and Ubuntu jobs: client build/test, encoder check, call test, echo canceller + app build (Windows, fails, continue-on-error)
+.github/workflows/ci.yml Windows job: client build/test, encoder check, app build and artifact upload. Ubuntu job: SFU and call test
 v3/ and root *.md        reports from the earlier plan review (finished, no action needed)
 ```
 
@@ -70,10 +70,10 @@ Steps 1a to 3d and 4a, 4b are done on macOS (see `notes/step-*.md`; each has a r
 - **3d on real hardware (2026-12-25):** echo cancellation works with speech (delay 48 to 60 ms, about 20 dB of echo removed, 0 glitches). Details and the remaining weak spot (the delay estimate jumps now and then and resets ERLE for a few seconds) are in `notes/step-3d.md`. Run the app with `SCREENSHARE_AEC_LOG=1` for a one-line-a-second log. `callcli` has `--noise` and `--wav FILE` for far-end signals; never judge echo cancellation with `--tone` (a sine confuses the delay estimator).
 - **4a/4b:** screen capture to H.264, session video send and receive, VideoToolbox decoder, share takeover, held-back keyframe request in the SFU. `screencli --share` and `screencli` are the two-process test clients. The app has the share button and viewer (4c).
 
-**Step 5 so far** (`notes/step-5a.md`): on Windows CI the `client` crate builds and its tests pass, and the Media Foundation software encoder passes `h264check`. The echo canceller does not build with MSVC (the upstream `build.rs` passes GCC flags), so **the app does not build on Windows**. Nothing has run on a real Windows PC.
+**Step 5 so far** (`notes/step-5a.md`): on Windows CI the `client` crate builds and its tests pass, the Media Foundation software encoder passes `h264check`, and the app builds without echo cancellation (the user chose a CI-built exe over remote access to the PC; artifact `screenshare-windows`). The upstream echo canceller does not build with MSVC. The Windows app has voice only: no screen capture, no viewer. It has not been run on a real PC.
 
 **Next actions, in order:**
-1. **Ask the user how to do echo cancellation on Windows.** Options: (a) build the Windows app without it first and tell users to wear headphones (recommended; make the `aec` feature macOS-only in `crates/app/Cargo.toml`); (b) another canceller (the one built into Windows, or a pure-Rust port; neither checked); (c) patch `webrtc-audio-processing-sys` for MSVC (effort unknown).
+1. **Voice test on the user's PC:** download the artifact, run it, call between the Mac and the PC through an SFU on the Mac. Headphones needed.
 2. Rest of step 5: Media Foundation decoder, Windows Graphics Capture, app wiring, Mac to Windows call, then the hardware encoder (asynchronous MFT). Type-check `winvideo` from the Mac with `cargo check -p winvideo --all-targets --target x86_64-pc-windows-msvc`.
 3. Left from step 4d: the measurements over WireGuard (server 10.0.2.1) and the internet, VPS capacity, and a moving full-bitrate screen. The VPS needs the SFU installed first.
 4. Step 6 (packaging) stays as listed below.
