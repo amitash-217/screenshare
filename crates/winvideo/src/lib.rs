@@ -1,7 +1,10 @@
-//! H.264 encoding with Media Foundation: NV12 in, Annex B access units out, SPS and PPS in front of every IDR.
+//! H.264 with Media Foundation (decoding is in `decoder`). Encoding: NV12 in, Annex B access units out, SPS and PPS in front of every IDR.
 //! This first version drives the synchronous Microsoft software encoder.
 //! shortcut: no hardware encoder (asynchronous MFT) yet; add it once this one passes on a real Windows PC.
 #![cfg(windows)]
+
+mod decoder;
+pub use decoder::{Decoder, Picture};
 
 use std::mem::ManuallyDrop;
 

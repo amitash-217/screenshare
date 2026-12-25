@@ -24,6 +24,9 @@ jobs:
           cargo run --release -p winvideo --bin winenc -- --out win.h264
           cargo run --release -p client --bin h264check -- win.h264
 
+      - name: Media Foundation H.264 decoder
+        run: cargo test --release -p winvideo -- --nocapture
+
       # Without echo cancellation (see notes/step-5a.md): use headphones.
       - name: Build the app
         run: cargo build --release -p app

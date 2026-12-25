@@ -1,5 +1,5 @@
 //! The share side of the app: start and stop screen capture, decode the share being watched, keep the latest
-//! picture as an egui texture. macOS only for now; elsewhere `start` says so.
+//! picture as an egui texture. Capture is macOS only for now (elsewhere `start` says so); watching also works on Windows.
 use client::session::{Cmd, VideoOptions};
 use eframe::egui;
 use tokio::sync::mpsc::UnboundedSender;
@@ -7,27 +7,25 @@ use tokio::sync::mpsc::UnboundedSender;
 pub struct Share {
     /// The session has confirmed we hold the share slot. Until then "not sharing" only means "not yet".
     confirmed: bool,
+    #[cfg(any(target_os = "macos", windows))]
+    view: viewer::Viewer,
     #[cfg(target_os = "macos")]
     mac: mac::Mac,
 }
 
-#[cfg(target_os = "macos")]
-mod mac {
-    use std::sync::atomic::AtomicBool;
-    use std::sync::mpsc::{channel, sync_channel, Sender};
+/// Decoding and showing the shared picture.
+#[cfg(any(target_os = "macos", windows))]
+mod viewer {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    use std::sync::mpsc::{sync_channel, SyncSender};
     use std::sync::{Arc, Mutex};
 
-    use client::video::capture::Capture;
-    use client::video::vt_decoder::Decoder;
     use client::video::EncodedFrame;
     use eframe::egui;
 
-    pub struct Mac {
-        pub capture: Option<Capture>,
-        pub frames_in: Sender<EncodedFrame>,
-        /// The decoder that also shows our own share: our encoded frames are copied into it, so the preview is what viewers get.
-        pub preview: std::sync::mpsc::SyncSender<EncodedFrame>,
-        pub force_idr: Arc<AtomicBool>,
+    pub struct Viewer {
+        /// Encoded frames go in here.
+        pub frames: SyncSender<EncodedFrame>,
         /// Newest decoded picture; a slow UI replaces it instead of queueing pictures.
         pub latest: Arc<Mutex<Option<egui::ColorImage>>>,
         pub need_key: Arc<AtomicBool>,
@@ -35,23 +33,64 @@ mod mac {
         pub ctx: egui::Context,
     }
 
-    pub fn spawn_decoder(ctx: egui::Context, latest: Arc<Mutex<Option<egui::ColorImage>>>, need_key: Arc<AtomicBool>) -> std::sync::mpsc::SyncSender<EncodedFrame> {
-        use std::sync::atomic::Ordering::Relaxed;
-        let (tx, rx) = sync_channel::<EncodedFrame>(8);
-        std::thread::spawn(move || {
-            let (ftx, frx) = channel();
-            let mut dec = Decoder::new(ftx);
-            while let Ok(f) = rx.recv() {
-                if dec.decode(&f.data, f.pts_ms).is_err() { need_key.store(true, Relaxed); }
-                // Several pictures can be ready only if the decoder queued them; show the newest.
-                if let Some(d) = frx.try_iter().last() {
-                    let rgba: Vec<u8> = d.bgra.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
-                    *latest.lock().unwrap() = Some(egui::ColorImage::from_rgba_unmultiplied([d.width, d.height], &rgba));
-                    ctx.request_repaint();
-                }
+    #[cfg(target_os = "macos")]
+    fn decode_loop(rx: std::sync::mpsc::Receiver<EncodedFrame>, show: impl Fn(egui::ColorImage), need_key: &AtomicBool) {
+        let (ftx, frx) = std::sync::mpsc::channel();
+        let mut dec = client::video::vt_decoder::Decoder::new(ftx);
+        while let Ok(f) = rx.recv() {
+            if dec.decode(&f.data, f.pts_ms).is_err() { need_key.store(true, Relaxed); }
+            // Several pictures can be ready only if the decoder queued them; show the newest.
+            if let Some(d) = frx.try_iter().last() {
+                let rgba: Vec<u8> = d.bgra.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+                show(egui::ColorImage::from_rgba_unmultiplied([d.width, d.height], &rgba));
             }
-        });
-        tx
+        }
+    }
+
+    #[cfg(windows)]
+    fn decode_loop(rx: std::sync::mpsc::Receiver<EncodedFrame>, show: impl Fn(egui::ColorImage), need_key: &AtomicBool) {
+        // Created on this thread: Media Foundation objects stay where they are made.
+        let new = || winvideo::Decoder::new().map_err(|e| eprintln!("video decoder: {e}")).ok();
+        let mut dec = new();
+        while let Ok(f) = rx.recv() {
+            let Some(d) = &mut dec else { return };
+            match d.decode(&f.data, f.pts_ms) {
+                Ok(pictures) => if let Some(p) = pictures.into_iter().last() {
+                    show(egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &p.rgba));
+                },
+                // Start again from the next keyframe.
+                Err(e) => { eprintln!("video decoder: {e}"); dec = new(); need_key.store(true, Relaxed); }
+            }
+        }
+    }
+
+    impl Viewer {
+        pub fn new(ctx: &egui::Context) -> Self {
+            let (frames, rx) = sync_channel::<EncodedFrame>(8);
+            let latest: Arc<Mutex<Option<egui::ColorImage>>> = Default::default();
+            let need_key: Arc<AtomicBool> = Default::default();
+            let (slot, key, repaint) = (latest.clone(), need_key.clone(), ctx.clone());
+            std::thread::spawn(move || decode_loop(rx, |img| { *slot.lock().unwrap() = Some(img); repaint.request_repaint(); }, &key));
+            Self { frames, latest, need_key, texture: None, ctx: ctx.clone() }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc::{Sender, SyncSender};
+    use std::sync::Arc;
+
+    use client::video::capture::Capture;
+    use client::video::EncodedFrame;
+
+    pub struct Mac {
+        pub capture: Option<Capture>,
+        pub frames_in: Sender<EncodedFrame>,
+        /// The viewer also shows our own share: our encoded frames are copied into it, so the preview is what viewers get.
+        pub preview: SyncSender<EncodedFrame>,
+        pub force_idr: Arc<AtomicBool>,
     }
 }
 
@@ -61,14 +100,18 @@ impl Share {
         #[cfg(target_os = "macos")]
         {
             let (frames_in, input) = std::sync::mpsc::channel();
-            let latest = std::sync::Arc::new(std::sync::Mutex::new(None));
-            let need_key = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let output = mac::spawn_decoder(ctx.clone(), latest.clone(), need_key.clone());
-            let video = VideoOptions { input: Some(input), output: Some(output), ..Default::default() };
-            let mac = mac::Mac { capture: None, frames_in, preview: video.output.clone().unwrap(), force_idr: video.force_idr.clone(), latest, need_key, texture: None, ctx: ctx.clone() };
-            (Self { confirmed: false, mac }, video)
+            let view = viewer::Viewer::new(ctx);
+            let video = VideoOptions { input: Some(input), output: Some(view.frames.clone()), ..Default::default() };
+            let mac = mac::Mac { capture: None, frames_in, preview: view.frames.clone(), force_idr: video.force_idr.clone() };
+            (Self { confirmed: false, view, mac }, video)
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        {
+            let view = viewer::Viewer::new(ctx);
+            let video = VideoOptions { output: Some(view.frames.clone()), ..Default::default() };
+            (Self { confirmed: false, view }, video)
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
         { let _ = ctx; (Self { confirmed: false }, VideoOptions::default()) }
     }
 
@@ -122,10 +165,10 @@ impl Share {
     /// Call every frame: picks up a new picture and asks for a keyframe if decoding failed. Returns the picture
     /// to show, if there is one.
     pub fn picture(&mut self, cmd: &UnboundedSender<Cmd>) -> Option<&egui::TextureHandle> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             use std::sync::atomic::Ordering::Relaxed;
-            let m = &mut self.mac;
+            let m = &mut self.view;
             if m.need_key.swap(false, Relaxed) { let _ = cmd.send(Cmd::KeyframeNeeded); }
             if let Some(img) = m.latest.lock().unwrap().take() {
                 match &mut m.texture {
@@ -135,13 +178,13 @@ impl Share {
             }
             m.texture.as_ref()
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         { let _ = cmd; None }
     }
 
     /// Forget the last picture (nobody shares any more).
     pub fn clear_picture(&mut self) {
-        #[cfg(target_os = "macos")]
-        { self.mac.texture = None; *self.mac.latest.lock().unwrap() = None; }
+        #[cfg(any(target_os = "macos", windows))]
+        { self.view.texture = None; *self.view.latest.lock().unwrap() = None; }
     }
 }
