@@ -1,6 +1,7 @@
 //! Voice path without devices: Opus encode, per-sender decode + jitter buffer, mixing. Devices (3d) and the
 //! network session plug in at the edges: 20 ms frames of mono f32 at 48 kHz in, the same out.
 pub mod aec;
+pub mod cleanup;
 pub mod device;
 pub mod jitter;
 pub mod resample;

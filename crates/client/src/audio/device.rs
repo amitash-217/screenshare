@@ -14,13 +14,14 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 
 use super::aec::Aec;
+use super::cleanup::Cleanup;
 use super::resample::{DriftResampler, RateControl};
 use super::{FRAME, SAMPLE_RATE};
 
 /// Playback volume in percent; above 100 the peaks are rounded off instead of clipped.
 pub static VOLUME_PERCENT: AtomicU32 = AtomicU32::new(100);
 
-fn amplify(x: f32, gain: f32) -> f32 {
+pub(super) fn amplify(x: f32, gain: f32) -> f32 {
     const KNEE: f32 = 0.8;
     let y = x * gain;
     if gain <= 1.0 || y.abs() <= KNEE { return y; }
@@ -239,13 +240,14 @@ fn input_stream<T>(dev: &cpal::Device, cfg: &cpal::SupportedStreamConfig, tx: Sy
 where T: SizedSample + Send + 'static, f32: FromSample<T> {
     let mut chunker = CaptureChunker::new(cfg.sample_rate(), cfg.channels() as usize);
     let mut buf: Vec<f32> = vec![];
+    let mut cleanup = Cleanup::new();
     dev.build_input_stream(
         cfg.config(),
         move |data: &[T], _| {
             buf.clear();
             buf.extend(data.iter().map(|s| f32::from_sample(*s)));
             // Cleaned here, on the device thread, right where the microphone samples arrive.
-            chunker.push(&buf, |mut f| { if let Some(a) = &aec { a.process_capture(&mut f); } let _ = tx.try_send(f); });
+            chunker.push(&buf, |mut f| { if let Some(a) = &aec { a.process_capture(&mut f); } cleanup.process(&mut f); let _ = tx.try_send(f); });
         },
         move |e| report(&err, "microphone", e),
         None,
@@ -365,6 +367,28 @@ mod tests {
         eprintln!("mic {} speaker {} frames {frames}, in last 3 s {late}", r.input_name, r.output_name);
         assert_eq!(*r.error.lock().unwrap(), None);
         assert!(late > 100, "capture stopped");
+    }
+
+    /// Needs real hardware; plays a quiet tone. The speaker must keep taking frames from the queue.
+    #[test]
+    #[ignore]
+    fn real_speaker_takes_audio() {
+        let (cap_tx, _cap_rx) = std::sync::mpsc::sync_channel(8);
+        let (play_tx, play_rx) = std::sync::mpsc::sync_channel(4);
+        let out = std::env::var("OUT_DEVICE").ok();
+        let inp = std::env::var("IN_DEVICE").ok();
+        let r = start(inp.as_deref(), out.as_deref(), cap_tx, play_rx, None).unwrap();
+        let began = Instant::now();
+        let mut per_second = [0u32; 6];
+        let mut n = 0;
+        while began.elapsed() < Duration::from_secs(6) {
+            let f: Vec<f32> = sine(440.0, 48_000, FRAME, n).iter().map(|x| x * 0.2).collect();
+            if play_tx.try_send(f).is_ok() { n += FRAME; per_second[began.elapsed().as_secs().min(5) as usize] += 1; }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        eprintln!("mic {} speaker {} frames taken per second {per_second:?}", r.input_name, r.output_name);
+        assert_eq!(*r.error.lock().unwrap(), None);
+        assert!(per_second[5] > 40, "speaker stopped taking audio");
     }
 
     #[test]

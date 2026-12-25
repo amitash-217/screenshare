@@ -16,6 +16,7 @@ audiopus_sys = { version = "0.2", features = ["static"] }
 # Echo cancellation (WebRTC AEC3). Off by default: the bundled build needs meson and ninja.
 webrtc-audio-processing = { version = "2.1.0", features = ["bundled"], optional = true }
 cpal = "0.18.2"
+nnnoiseless = { version = "0.5.2", default-features = false }
 
 [features]
 aec = ["dep:webrtc-audio-processing"]
