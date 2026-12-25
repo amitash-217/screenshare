@@ -43,7 +43,7 @@ jobs:
     env:
       CC: cl
       CXX: cl
-      _CL_: /std:c++20   # cl.exe appends this last, so it overrides the library's c++17 (it uses designated initializers)
+      CXXFLAGS: /std:c++20   # C++ only (designated initializers); _CL_ also hit the C probes and broke meson
       CARGO_TARGET_DIR: D:\t   # short path: abseil's deep file names exceed the Windows 260-character limit otherwise
     strategy:
       fail-fast: false
