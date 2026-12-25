@@ -28,3 +28,6 @@ name = "general"
 [[member]]
 name = "alice"
 token = "REPLACE-WITH-OUTPUT-OF-sfu---gen-token"
+# Optional. With an admin, everyone else waits for the admin to let them into a channel, once. They stay admitted
+# until an admin removes them. The list is saved next to this file (sfu.admitted.json).
+# admin = true

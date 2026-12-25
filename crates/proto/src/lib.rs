@@ -31,6 +31,12 @@ pub enum ClientMsg {
     /// Take the channel's single share slot; a current sharer is told to stop.
     ShareStart,
     ShareStop,
+    /// Admin only: let a waiting member into this channel, from now on.
+    Admit { name: String },
+    /// Admin only: turn a waiting member away.
+    Deny { name: String },
+    /// Admin only: take back a member's admission and disconnect them.
+    Kick { name: String },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -42,6 +48,10 @@ pub enum ServerMsg {
     Presence { members: Vec<MemberInfo> },
     /// Sent to a sharer who lost the slot.
     ShareStopped { reason: String },
+    /// The join is held until an admin of the channel accepts it.
+    Waiting,
+    /// Sent to admins only, on every change: who is asking to join and who has been admitted.
+    Admin { waiting: Vec<String>, admitted: Vec<String> },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

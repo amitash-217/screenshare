@@ -458,3 +458,72 @@ async fn share_stop_by_non_sharer_does_nothing() {
     let m = presence_where(&mut a.ws, |m| m.iter().any(|x| x.name == "bob" && x.muted)).await;
     assert!(m.iter().find(|x| x.name == "alice").unwrap().sharing);
 }
+
+// ---- admin admission ----
+
+fn with_admin() -> String {
+    base(&[], &[("alice", ALICE), ("bob", BOB)]).replacen("name = \"alice\"", "name = \"alice\"\nadmin = true", 1)
+}
+
+/// Send Join and Offer only, returning the socket before any answer.
+async fn knock(srv: &Server, token: &str) -> Ws {
+    let mut rtc = proto::media_config(Rtc::builder()).build(Instant::now());
+    let mut api = rtc.sdp_api();
+    api.add_media(MediaKind::Audio, Direction::SendOnly, None, None, None);
+    let (offer, _) = api.apply().unwrap();
+    let mut ws = ws_open(srv).await.unwrap();
+    send(&mut ws, &ClientMsg::Join { version: PROTOCOL_VERSION, channel: "general".into(), token: token.into() }).await;
+    send(&mut ws, &ClientMsg::Offer { sdp: offer.to_sdp_string() }).await;
+    ws
+}
+
+async fn admin_list_where(ws: &mut Ws, ok: impl Fn(&[String], &[String]) -> bool) {
+    let end = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < end {
+        if let Some(ServerMsg::Admin { waiting, admitted }) = raw_msg(ws, Duration::from_millis(500)).await {
+            if ok(&waiting, &admitted) { return; }
+        }
+    }
+    panic!("expected admin list never arrived");
+}
+
+#[tokio::test]
+async fn admin_admits_once_and_a_removed_member_waits_again() {
+    let dir = std::env::temp_dir().join(format!("sfu-admit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("sfu.toml");
+    let _ = std::fs::remove_file(dir.join("sfu.admitted.json"));
+    std::fs::write(&path, with_admin()).unwrap();
+    let srv = sfu::start(Config::load(&path).unwrap(), Some(path.clone())).await.unwrap();
+    let wait = Duration::from_secs(3);
+
+    // Bob waits, even before the admin is there.
+    let mut bob = knock(&srv, BOB).await;
+    assert!(matches!(server_msg(&mut bob, wait).await, Some(ServerMsg::Waiting)));
+    let mut alice = Client::connect(&srv, "general", ALICE).await.unwrap();
+    admin_list_where(&mut alice.ws, |w, _| w == ["bob"]).await;
+
+    send(&mut alice.ws, &ClientMsg::Admit { name: "bob".into() }).await;
+    assert!(matches!(server_msg(&mut bob, wait).await, Some(ServerMsg::Answer { .. })));
+    drop(bob);
+
+    // Admitted for good, also after a server restart.
+    let again = sfu::start(Config::load(&path).unwrap(), Some(path.clone())).await.unwrap();
+    assert!(Client::connect(&again, "general", BOB).await.is_ok());
+    let mut bob = Client::connect(&srv, "general", BOB).await.unwrap();
+
+    // Only an admin can remove.
+    send(&mut bob.ws, &ClientMsg::Kick { name: "alice".into() }).await;
+    send(&mut alice.ws, &ClientMsg::Kick { name: "bob".into() }).await;
+    match server_msg(&mut bob.ws, wait).await {
+        Some(ServerMsg::Error { message }) => assert_eq!(message, "removed by the admin"),
+        other => panic!("bob expected a removal, got {other:?}"),
+    }
+    admin_list_where(&mut alice.ws, |_, a| a.is_empty()).await;
+
+    let mut bob = knock(&srv, BOB).await;
+    assert!(matches!(server_msg(&mut bob, wait).await, Some(ServerMsg::Waiting)));
+    send(&mut alice.ws, &ClientMsg::Deny { name: "bob".into() }).await;
+    assert!(matches!(server_msg(&mut bob, wait).await, Some(ServerMsg::Error { .. })));
+    let _ = std::fs::remove_dir_all(&dir);
+}

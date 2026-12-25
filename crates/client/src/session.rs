@@ -64,6 +64,17 @@ pub enum Cmd {
     ShareStop,
     /// The decoder lost track of the stream (decode error): ask the sharer for a keyframe.
     KeyframeNeeded,
+    /// Admin only; see the `ClientMsg` of the same name.
+    Admit(String),
+    Deny(String),
+    Kick(String),
+}
+
+/// What an admin of the channel sees.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AdminView {
+    pub waiting: Vec<String>,
+    pub admitted: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -86,6 +97,10 @@ pub struct State {
     pub sharing: bool,
     pub video_frames_sent: u64,
     pub video_frames_received: u64,
+    /// The join is held until an admin accepts it.
+    pub waiting_admission: bool,
+    /// Set when this member is an admin.
+    pub admin: Option<AdminView>,
 }
 
 pub struct Handle {
@@ -134,10 +149,10 @@ async fn keep_connected(opts: &mut Options, cmd_rx: &mut mpsc::UnboundedReceiver
             Err(Ended::Refused(e)) => return Err(e),
             Err(Ended::Dropped(e)) => e,
         };
-        if s.connected { (was_up, wait) = (true, Duration::from_secs(1)); }
+        if s.connected || s.waiting_admission { (was_up, wait) = (true, Duration::from_secs(1)); }
         // A wrong address or a blocked port should be reported, not retried for ever.
         if !was_up { return Err(reason); }
-        s.connected = false;
+        (s.connected, s.waiting_admission, s.admin) = (false, false, None);
         s.reconnecting = Some(reason);
         let _ = state.send(State { members: vec![], ..s.clone() });
         let pause = tokio::time::sleep(wait);
@@ -149,7 +164,7 @@ async fn keep_connected(opts: &mut Options, cmd_rx: &mut mpsc::UnboundedReceiver
                     Some(Cmd::Mute(m)) => s.muted = m,
                     Some(Cmd::ShareStart) => s.sharing = true,
                     Some(Cmd::ShareStop) => s.sharing = false,
-                    Some(Cmd::KeyframeNeeded) => {}
+                    Some(Cmd::KeyframeNeeded | Cmd::Admit(_) | Cmd::Deny(_) | Cmd::Kick(_)) => {}
                     Some(Cmd::Leave) | None => return Ok(()),
                 },
             }
@@ -186,25 +201,49 @@ async fn run(opts: &mut Options, cmd_rx: &mut mpsc::UnboundedReceiver<Cmd>, vrx:
     let mut members = vec![];
     // We held the share slot when the connection dropped: take it back, unless someone else has it by now.
     let mut reshare = s.sharing;
+    s.admin = None;
     let setup = async {
         let (mut ws, _) = tokio_tungstenite::connect_async(&opts.server).await.map_err(|e| format!("cannot reach server: {e}"))?;
         ws.send(send(&ClientMsg::Join { version: PROTOCOL_VERSION, channel: opts.channel.clone(), token: opts.token.clone() })).await.map_err(|e| e.to_string())?;
         ws.send(send(&ClientMsg::Offer { sdp: offer.to_sdp_string() })).await.map_err(|e| e.to_string())?;
-        let mut first_members = None;
-        loop {
-            match ws.next().await.ok_or("server closed the connection")?.map_err(|e| e.to_string())? {
-                Message::Text(t) => match serde_json::from_str::<ServerMsg>(&t).map_err(|e| e.to_string())? {
-                    ServerMsg::Answer { sdp } => return Ok::<_, Ended>((ws, SdpAnswer::from_sdp_string(&sdp).map_err(|e| e.to_string())?, first_members)),
-                    ServerMsg::Presence { members } => first_members = Some(members),
-                    ServerMsg::Error { message } => return Err(server_said(message)),
+        Ok::<_, Ended>(ws)
+    };
+    let patience = Duration::from_secs(10);
+    let silent = |_| Ended::Dropped("server does not answer".into());
+    let mut ws = tokio::time::timeout(patience, setup).await.map_err(silent)??;
+    let mut presence = None;
+    let answer = loop {
+        // Waiting for an admin has no time limit; only Leave ends it.
+        let next = async { if s.waiting_admission { Ok(ws.next().await) } else { tokio::time::timeout(patience, ws.next()).await } };
+        let m = tokio::select! {
+            m = next => m.map_err(silent)?,
+            c = cmd_rx.recv() => {
+                match c {
+                    Some(Cmd::Leave) | None => { let _ = ws.close(None).await; return Ok(()); }
+                    Some(Cmd::Mute(m)) => s.muted = m,
                     _ => {}
-                },
-                Message::Close(_) => return Err("server closed the connection".into()),
-                _ => {}
+                }
+                continue;
             }
+        };
+        match m.ok_or("server closed the connection")?.map_err(|e| e.to_string())? {
+            Message::Text(t) => match serde_json::from_str::<ServerMsg>(&t).map_err(|e| e.to_string())? {
+                ServerMsg::Answer { sdp } => break SdpAnswer::from_sdp_string(&sdp).map_err(|e| e.to_string())?,
+                ServerMsg::Waiting => {
+                    // The server was reached, so a drop from here on is worth retrying.
+                    (s.waiting_admission, s.connected, s.reconnecting) = (true, false, None);
+                    let _ = state.send(State { members: vec![], ..s.clone() });
+                }
+                ServerMsg::Presence { members } => presence = Some(members),
+                ServerMsg::Admin { waiting, admitted } => s.admin = Some(AdminView { waiting, admitted }),
+                ServerMsg::Error { message } => return Err(server_said(message)),
+                _ => {}
+            },
+            Message::Close(_) => return Err("server closed the connection".into()),
+            _ => {}
         }
     };
-    let (mut ws, answer, mut presence) = tokio::time::timeout(Duration::from_secs(10), setup).await.map_err(|_| Ended::Dropped("server does not answer".into()))??;
+    s.waiting_admission = false;
     rtc.sdp_api().accept_answer(pending, answer).map_err(|e| e.to_string())?;
     let opus_pt = rtc.codec_config().find(|p| p.spec().codec == Codec::Opus).map(|p| p.pt()).ok_or("no opus")?;
     let h264_pt = rtc.codec_config().find(|p| p.spec().codec == Codec::H264).map(|p| p.pt()).ok_or("no h264")?;
@@ -323,12 +362,16 @@ async fn run(opts: &mut Options, cmd_rx: &mut mpsc::UnboundedReceiver<Cmd>, vrx:
                     ws.send(send(&ClientMsg::ShareStop)).await.map_err(|e| e.to_string())?;
                 }
                 Some(Cmd::KeyframeNeeded) => need_key = true,
+                Some(Cmd::Admit(name)) => ws.send(send(&ClientMsg::Admit { name })).await.map_err(|e| e.to_string())?,
+                Some(Cmd::Deny(name)) => ws.send(send(&ClientMsg::Deny { name })).await.map_err(|e| e.to_string())?,
+                Some(Cmd::Kick(name)) => ws.send(send(&ClientMsg::Kick { name })).await.map_err(|e| e.to_string())?,
                 Some(Cmd::Leave) | None => { let _ = ws.close(None).await; return Ok(()); }
             },
             m = ws.next() => match m {
                 Some(Ok(Message::Text(t))) => match serde_json::from_str::<ServerMsg>(&t) {
                     Ok(ServerMsg::Presence { members: m }) => presence = Some(m),
                     Ok(ServerMsg::ShareStopped { .. }) => s.sharing = false,
+                    Ok(ServerMsg::Admin { waiting, admitted }) => s.admin = Some(AdminView { waiting, admitted }),
                     Ok(ServerMsg::Error { message }) => return Err(server_said(message)),
                     _ => {}
                 },

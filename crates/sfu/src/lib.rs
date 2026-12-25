@@ -1,4 +1,5 @@
 //! SFU: WebSocket signaling plus str0m RTP forwarding, one task per channel, with token/ticket access control.
+pub mod admissions;
 pub mod config;
 pub mod limits;
 
@@ -25,6 +26,7 @@ use str0m::net::{Protocol, Receive};
 use str0m::rtp::{RtpPacket, RtpWrite, Ssrc};
 use str0m::{Candidate, Event, IceConnectionState, IceCreds, Input, Output, Rtc};
 use tokio::net::UdpSocket;
+use admissions::Admissions;
 use config::Config;
 use limits::IpRate;
 use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
@@ -67,6 +69,7 @@ struct Shared {
     ws_limit: Mutex<IpRate>,
     unauth: Arc<Semaphore>,
     stats: Stats,
+    admissions: Mutex<Admissions>,
 }
 
 impl Shared {
@@ -78,6 +81,10 @@ enum ChanMsg {
     /// Control message from a member's WebSocket.
     Ctl { ufrag: String, msg: ClientMsg },
     Leave { ufrag: String },
+    /// Asked before every join. `reply` fires when the member may go on, at once unless an admin has to accept.
+    Knock { id: u64, member: String, reply: oneshot::Sender<Result<(), String>> },
+    /// A waiting connection went away.
+    Unknock { id: u64, member: String },
     Udp { source: SocketAddr, dest: SocketAddr, data: Vec<u8> },
 }
 
@@ -313,6 +320,52 @@ fn set_sharer(sessions: &mut [Session], chan: &mut ChanState, id: Option<u64>, n
     broadcast_presence(sessions, chan);
 }
 
+const REMOVED: &str = "removed by the admin";
+
+/// Members held until an admin accepts them, by name.
+type Waiting = HashMap<String, (u64, oneshot::Sender<Result<(), String>>)>;
+
+fn may_join(sh: &Shared, cfg: &Config, channel: &str, member: &str) -> bool {
+    !cfg.needs_admission() || cfg.is_admin(member) || sh.admissions.lock().unwrap().has(channel, member)
+}
+
+/// Tell every admin in the channel who is waiting and who is admitted.
+fn tell_admins(sessions: &mut [Session], waiting: &Waiting, sh: &Shared, channel: &str) {
+    let cfg = sh.cfg();
+    let mut names: Vec<String> = waiting.keys().cloned().collect();
+    names.sort();
+    let mut admitted = sh.admissions.lock().unwrap().list(channel);
+    admitted.retain(|n| cfg.member(n).is_some_and(|m| !m.admin));
+    for s in sessions.iter_mut().filter(|s| cfg.is_admin(&s.name)) {
+        let _ = s.out.try_send(ServerMsg::Admin { waiting: names.clone(), admitted: admitted.clone() });
+    }
+}
+
+/// Admit, deny or kick, from a member who is an admin now.
+fn admin_action(sessions: &mut [Session], waiting: &mut Waiting, sh: &Shared, channel: &str, msg: ClientMsg) {
+    match msg {
+        ClientMsg::Admit { name } => {
+            let Some((_, reply)) = waiting.remove(&name) else { return };
+            sh.admissions.lock().unwrap().set(channel, &name, true);
+            info!("[{channel}] {name} admitted");
+            let _ = reply.send(Ok(()));
+        }
+        ClientMsg::Deny { name } => {
+            let Some((_, reply)) = waiting.remove(&name) else { return };
+            info!("[{channel}] {name} denied");
+            let _ = reply.send(Err("the admin did not let you in".into()));
+        }
+        ClientMsg::Kick { name } => {
+            if sh.cfg().is_admin(&name) { return; }
+            sh.admissions.lock().unwrap().set(channel, &name, false);
+            info!("[{channel}] {name} removed by an admin");
+            if let Some(s) = sessions.iter_mut().find(|s| s.name == name) { s.why = REMOVED; s.dead = true; }
+        }
+        _ => return,
+    }
+    tell_admins(sessions, waiting, sh, channel);
+}
+
 async fn flush(sh: &Shared, out: &mut Out) {
     for (dst, data) in out.drain(..) {
         let _ = sh.sock.send_to(&data, dst).await;
@@ -323,6 +376,7 @@ async fn channel_task(name: String, mut inbox: mpsc::Receiver<ChanMsg>, me: mpsc
     let mut sessions: Vec<Session> = vec![];
     let mut chan = ChanState::default();
     let mut next_id = 0u64;
+    let mut waiting = Waiting::new();
     let mut out: Out = vec![];
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut seen_gen = sh.cfg_gen.load(Relaxed);
@@ -339,6 +393,8 @@ async fn channel_task(name: String, mut inbox: mpsc::Receiver<ChanMsg>, me: mpsc
                             sessions[i].why = "replaced by a new join of the same member";
                             remove(&mut sessions, &mut chan, i, &sh);
                         }
+                        // Removed between being let through and joining.
+                        if !may_join(&sh, &sh.cfg(), &name, &member) { let _ = reply.send(Err(REMOVED.into())); continue; }
                         if sessions.len() >= MAX_MEMBERS { let _ = reply.send(Err("channel full".into())); continue; }
                         let creds = IceCreds { ufrag: ufrag.clone(), pass };
                         let mut rtc = proto::media_config(Rtc::builder()).set_rtp_mode(true).set_ice_lite(true).set_local_ice_credentials(creds).build(now);
@@ -360,6 +416,19 @@ async fn channel_task(name: String, mut inbox: mpsc::Receiver<ChanMsg>, me: mpsc
                         for d in touched { let mut ev = vec![]; pump(&mut sessions[d], now, &mut out, &mut ev); }
                         info!("[{name}] {} joined ({} members)", sessions[n].name, sessions.len());
                         broadcast_presence(&mut sessions, &chan);
+                        tell_admins(&mut sessions, &waiting, &sh, &name);
+                    }
+                    ChanMsg::Knock { id, member, reply } => {
+                        if may_join(&sh, &sh.cfg(), &name, &member) { let _ = reply.send(Ok(())); continue; }
+                        info!("[{name}] {member} is waiting for an admin");
+                        if let Some((_, old)) = waiting.insert(member, (id, reply)) { let _ = old.send(Err("replaced by a new join of the same member".into())); }
+                        tell_admins(&mut sessions, &waiting, &sh, &name);
+                    }
+                    ChanMsg::Unknock { id, member } => {
+                        if waiting.get(&member).is_some_and(|(w, _)| *w == id) {
+                            waiting.remove(&member);
+                            tell_admins(&mut sessions, &waiting, &sh, &name);
+                        }
                     }
                     ChanMsg::Ctl { ufrag, msg } => {
                         let Some(i) = sessions.iter().position(|s| s.ufrag == ufrag) else { continue };
@@ -372,6 +441,9 @@ async fn channel_task(name: String, mut inbox: mpsc::Receiver<ChanMsg>, me: mpsc
                             },
                             ClientMsg::ShareStart => set_sharer(&mut sessions, &mut chan, Some(id), now, &mut touched),
                             ClientMsg::ShareStop => if chan.sharer == Some(id) { set_sharer(&mut sessions, &mut chan, None, now, &mut touched) },
+                            m @ (ClientMsg::Admit { .. } | ClientMsg::Deny { .. } | ClientMsg::Kick { .. }) => {
+                                if sh.cfg().is_admin(&sessions[i].name) { admin_action(&mut sessions, &mut waiting, &sh, &name, m); }
+                            }
                             _ => {}
                         }
                         touched.sort(); touched.dedup();
@@ -454,6 +526,14 @@ async fn channel_task(name: String, mut inbox: mpsc::Receiver<ChanMsg>, me: mpsc
                         if !cfg.has_channel(&name) { s.why = "channel removed from the server config"; s.dead = true; }
                         else if !cfg.member(&s.name).is_some_and(|m| m.token == s.token) { s.why = "member removed from the server config"; s.dead = true; }
                     }
+                    // Waiting members: drop the ones the config no longer has, let in the ones it no longer holds back.
+                    let names: Vec<String> = waiting.keys().cloned().collect();
+                    for n in names {
+                        let answer = if !cfg.has_channel(&name) || cfg.member(&n).is_none() { Err("member removed from the server config".to_string()) }
+                            else if may_join(&sh, &cfg, &name, &n) { Ok(()) } else { continue };
+                        if let Some((_, reply)) = waiting.remove(&n) { let _ = reply.send(answer); }
+                    }
+                    tell_admins(&mut sessions, &waiting, &sh, &name);
                 }
             }
         }
@@ -552,12 +632,41 @@ fn channel_sender(sh: &Arc<Shared>, channel: &str) -> mpsc::Sender<ChanMsg> {
     }).clone()
 }
 
+/// Hold the connection until this member may join. False: refused, or the client went away.
+async fn admitted(ws: &mut WebSocket, chan: &mpsc::Sender<ChanMsg>, member: &str) -> bool {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let id = NEXT.fetch_add(1, Relaxed);
+    let (tx, mut rx) = oneshot::channel();
+    if chan.send(ChanMsg::Knock { id, member: member.into(), reply: tx }).await.is_err() { return false; }
+    // The usual case answers at once; only a real wait is announced.
+    let mut answer = tokio::time::timeout(Duration::from_millis(200), &mut rx).await.ok();
+    if answer.is_none() { send_msg(ws, &ServerMsg::Waiting).await; }
+    // Pings keep a proxy from closing the idle connection.
+    let mut ping = tokio::time::interval(Duration::from_secs(20));
+    while answer.is_none() {
+        tokio::select! {
+            r = &mut rx => answer = Some(r),
+            m = ws.recv() => if matches!(m, Some(Ok(Message::Close(_))) | Some(Err(_)) | None) {
+                let _ = chan.send(ChanMsg::Unknock { id, member: member.into() }).await;
+                return false;
+            },
+            _ = ping.tick() => { let _ = ws.send(Message::Ping(Default::default())).await; }
+        }
+    }
+    match answer {
+        Some(Ok(Ok(()))) => true,
+        Some(Ok(Err(why))) => { send_err(ws, &why).await; false }
+        _ => false,
+    }
+}
+
 async fn ws_session(mut ws: WebSocket, sh: Arc<Shared>, permit: OwnedSemaphorePermit) {
     let hs = Duration::from_secs(sh.cfg().limits.handshake_seconds);
     let Ok(Some((channel, member, token, offer))) = tokio::time::timeout(hs, handshake(&mut ws, &sh)).await else { return };
     drop(permit); // authenticated: no longer counts against the unauthenticated cap
-    let cfg = sh.cfg();
     let chan = channel_sender(&sh, &channel);
+    if !admitted(&mut ws, &chan, &member).await { return; }
+    let cfg = sh.cfg();
     let ufrag = random_hex(32);
     let pass = random_hex(24);
     let now = Instant::now();
@@ -587,7 +696,7 @@ async fn ws_session(mut ws: WebSocket, sh: Arc<Shared>, permit: OwnedSemaphorePe
                     m = ws.recv() => match m {
                         Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                         Some(Ok(Message::Text(t))) => {
-                            if let Ok(msg @ (ClientMsg::Mute { .. } | ClientMsg::ShareStart | ClientMsg::ShareStop)) = serde_json::from_str::<ClientMsg>(&t) {
+                            if let Ok(msg @ (ClientMsg::Mute { .. } | ClientMsg::ShareStart | ClientMsg::ShareStop | ClientMsg::Admit { .. } | ClientMsg::Deny { .. } | ClientMsg::Kick { .. })) = serde_json::from_str::<ClientMsg>(&t) {
                                 let _ = chan.send(ChanMsg::Ctl { ufrag: ufrag.clone(), msg }).await;
                             }
                         }
@@ -673,6 +782,8 @@ pub async fn start(cfg: Config, cfg_path: Option<PathBuf>) -> std::io::Result<Se
     if adv.port() == 0 { adv.set_port(udp_addr.port()); }
     let listener = tokio::net::TcpListener::bind(cfg.server.http).await?;
     let http_addr = listener.local_addr()?;
+    // Kept next to the config file, so admissions survive a restart.
+    let admissions = Admissions::load(cfg_path.as_ref().map(|p| p.with_extension("admitted.json")))?;
     let l = cfg.limits.clone();
     let sh = Arc::new(Shared {
         sock, adv,
@@ -683,6 +794,7 @@ pub async fn start(cfg: Config, cfg_path: Option<PathBuf>) -> std::io::Result<Se
         ws_limit: Mutex::new(IpRate::new(Duration::from_secs(60), l.connections_per_minute_per_ip)),
         unauth: Arc::new(Semaphore::new(l.unauthenticated_connections)),
         stats: Stats::default(),
+        admissions: Mutex::new(admissions),
     });
     tokio::spawn(udp_loop(sh.clone()));
     if let Some(p) = cfg_path { tokio::spawn(reload_loop(sh.clone(), p)); }

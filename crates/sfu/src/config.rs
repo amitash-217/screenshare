@@ -73,12 +73,15 @@ pub struct ChannelCfg {
 pub struct MemberCfg {
     pub name: String,
     pub token: String,
+    /// Admits and removes the others. With no admin in the config, every member may join.
+    #[serde(default)]
+    pub admin: bool,
 }
 
 // Never print tokens.
 impl std::fmt::Debug for MemberCfg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MemberCfg").field("name", &self.name).field("token", &"<redacted>").finish()
+        f.debug_struct("MemberCfg").field("name", &self.name).field("token", &"<redacted>").field("admin", &self.admin).finish()
     }
 }
 
@@ -134,6 +137,14 @@ impl Config {
 
     pub fn member(&self, name: &str) -> Option<&MemberCfg> {
         self.members.iter().find(|m| m.name == name)
+    }
+
+    pub fn is_admin(&self, name: &str) -> bool {
+        self.member(name).is_some_and(|m| m.admin)
+    }
+
+    pub fn needs_admission(&self) -> bool {
+        self.members.iter().any(|m| m.admin)
     }
 
     pub fn has_channel(&self, name: &str) -> bool {

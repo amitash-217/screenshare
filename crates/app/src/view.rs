@@ -27,12 +27,17 @@ pub struct ViewState {
     os_full_screen: bool,
     audio_open: bool,
     details_open: bool,
+    members_open: bool,
     notice_since: Option<Instant>,
     mic_key: Option<Instant>,
 }
 
+impl ViewState {
+    fn close_panels(&mut self) { (self.audio_open, self.details_open, self.members_open) = (false, false, false); }
+}
+
 #[derive(Default)]
-struct Actions { mute: bool, share: bool, full_screen: bool, leave: bool }
+struct Actions { mute: bool, share: bool, full_screen: bool, leave: bool, admin: Option<Cmd> }
 
 fn device_combo(ui: &mut egui::Ui, id: &str, choice: &mut Option<String>, names: &[String], width: f32) {
     let shown = choice.clone().unwrap_or_else(|| DEFAULT_DEVICE.into());
@@ -213,8 +218,8 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
         // Esc closes an open panel before it does anything else.
-        let panel_open = self.view.audio_open || self.view.details_open;
-        if escape && panel_open { (self.view.audio_open, self.view.details_open) = (false, false); }
+        let panel_open = self.view.audio_open || self.view.details_open || self.view.members_open;
+        if escape && panel_open { self.view.close_panels(); }
         let escape = escape && !panel_open;
         if (toggle_key && can_full) || (escape && self.view.full_screen) || (self.view.full_screen && !can_full) { act.full_screen = true; }
 
@@ -224,9 +229,10 @@ impl App {
 
         if self.view.full_screen {
             // Panels are not drawn here, so they must not stay open and eat Esc.
-            (self.view.audio_open, self.view.details_open) = (false, false);
+            self.view.close_panels();
             let problem = audio.warning.as_ref().map(|w| format!("No audio: {w}")).or_else(|| st.reconnecting.as_ref().map(|_| "Connection lost. Reconnecting…".to_string()));
             full_screen(root, &st, tex.as_ref(), problem, &mut act);
+            knock_prompt(&ctx, &st, 80.0, &mut act);
         } else {
             let mut warnings: Vec<(Color32, String)> = vec![];
             if let Some(why) = &st.reconnecting { warnings.push((WARN, format!("Connection lost ({why}). Reconnecting…"))); }
@@ -243,7 +249,7 @@ impl App {
             let on_controls = pointer.is_some_and(|p| p.x > screen.right() - 104.0 || p.y > screen.bottom() - 160.0);
             // Tab brings faded controls back, and they stay while one of them has the keyboard.
             let keyboard = ctx.input(|i| i.key_down(egui::Key::Tab)) || ctx.memory(|m| m.focused().is_some());
-            let show = tex.is_none() || keyboard || idle < IDLE || on_controls || self.view.audio_open || self.view.details_open;
+            let show = tex.is_none() || keyboard || idle < IDLE || on_controls || self.view.audio_open || self.view.details_open || self.view.members_open;
             let opacity = ctx.animate_bool(egui::Id::new("floating"), show);
 
             egui::CentralPanel::default().frame(egui::Frame::new().fill(STAGE)).show(root, |ui| {
@@ -256,9 +262,10 @@ impl App {
                     None => ui.interact(ui.max_rect(), egui::Id::new("background"), egui::Sense::click()),
                 };
                 // Clicking outside a panel closes it.
-                if background.clicked() { (self.view.audio_open, self.view.details_open) = (false, false); }
+                if background.clicked() { self.view.close_panels(); }
                 match &tex {
                     Some(_) => {}
+                    None if st.waiting_admission => centred_message(ui, "Waiting for the admin", "You join this channel once they let you in"),
                     None if st.sharing || someone_else_shares => centred_message(ui, "Waiting for the picture…", "It appears with the next complete frame"),
                     None => centred_message(ui, "Nobody is sharing", "The screen button on the right shows yours"),
                 }
@@ -271,10 +278,11 @@ impl App {
                     sheet().show(ui, |ui| for (colour, text) in &warnings { ui.colored_label(*colour, text); });
                 });
             }
+            knock_prompt(&ctx, &st, if warnings.is_empty() { 16.0 } else { 80.0 }, &mut act);
             if opacity > 0.0 {
                 let channel = self.settings.channel.clone();
                 float(&ctx, "channel", Align2::LEFT_TOP, [24.0, 16.0], opacity, |ui| {
-                    let state = if st.connected { "connected" } else if st.reconnecting.is_some() { "reconnecting" } else { "connecting" };
+                    let state = if st.waiting_admission { "waiting" } else if st.connected { "connected" } else if st.reconnecting.is_some() { "reconnecting" } else { "connecting" };
                     egui::Frame::new().fill(Color32::from_black_alpha(160)).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::symmetric(12, 4))
                         .show(ui, |ui| ui.label(RichText::new(format!("{channel}, {state}")).color(TEXT)));
                 });
@@ -300,14 +308,20 @@ impl App {
                     egui::Frame::new().fill(Color32::from_black_alpha(140)).corner_radius(CornerRadius::same(36)).inner_margin(8).show(ui, |ui| {
                     ui.vertical_centered(|ui| {
                         ui.set_width(ROUND);
+                        // Until the admin lets us in there is nothing to do but leave.
+                        if st.waiting_admission { act.leave |= leave_button(ui); return; }
                         call_buttons(ui, &st, can_full, false, &mut act);
                         if round_button(ui, icon::SPEAKER_HIGH, "Audio devices", None, None, self.view.audio_open, true, SMALL) {
                             self.view.audio_open = !self.view.audio_open;
-                            self.view.details_open = false;
+                            (self.view.details_open, self.view.members_open) = (false, false);
                         }
                         if round_button(ui, icon::INFO, "Call details", None, None, self.view.details_open, true, SMALL) {
                             self.view.details_open = !self.view.details_open;
-                            self.view.audio_open = false;
+                            (self.view.audio_open, self.view.members_open) = (false, false);
+                        }
+                        if st.admin.is_some() && round_button(ui, icon::USERS, "Members", None, None, self.view.members_open, true, SMALL) {
+                            self.view.members_open = !self.view.members_open;
+                            (self.view.audio_open, self.view.details_open) = (false, false);
                         }
                         act.leave |= leave_button(ui);
                     });
@@ -325,6 +339,23 @@ impl App {
                         if (&self.settings.input, &self.settings.output) != (&before.0, &before.1) {
                             c.devices.switch(self.settings.input.as_deref(), self.settings.output.as_deref());
                             save_settings(&self.settings);
+                        }
+                    });
+                });
+            }
+            if let Some(admin) = st.admin.as_ref().filter(|_| self.view.members_open) {
+                float(&ctx, "members", Align2::RIGHT_BOTTOM, [-112.0, -24.0], 1.0, |ui| {
+                    sheet().show(ui, |ui| {
+                        ui.set_width(280.0);
+                        if admin.waiting.is_empty() && admin.admitted.is_empty() { ui.label(RichText::new("Nobody else has been admitted yet").color(MUTED_TEXT)); }
+                        for name in &admin.waiting { waiting_row(ui, name, &mut act); }
+                        for name in &admin.admitted {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(name).color(TEXT));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.button("Remove").on_hover_text("They cannot join again until you admit them").clicked() { act.admin = Some(Cmd::Kick(name.clone())); }
+                                });
+                            });
                         }
                     });
                 });
@@ -369,9 +400,31 @@ impl App {
             self.view.full_screen = !self.view.full_screen;
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.view.full_screen));
         }
+        if let Some(cmd) = act.admin.take() { let _ = c.handle.cmd.send(cmd); }
         if act.leave { self.leave(); }
         ctx.request_repaint_after(Duration::from_millis(100));
     }
+}
+
+/// Someone is asking to join: stays up, whatever the other controls do, until the admin answers.
+fn knock_prompt(ctx: &egui::Context, st: &State, top: f32, act: &mut Actions) {
+    let Some(name) = st.admin.as_ref().and_then(|a| a.waiting.first()) else { return };
+    float(ctx, "knock", Align2::CENTER_TOP, [0.0, top], 1.0, |ui| {
+        sheet().show(ui, |ui| {
+            ui.set_width(300.0);
+            waiting_row(ui, name, act);
+        });
+    });
+}
+
+fn waiting_row(ui: &mut egui::Ui, name: &str, act: &mut Actions) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(format!("{name} wants to join")).color(TEXT));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("Deny").clicked() { act.admin = Some(Cmd::Deny(name.into())); }
+            if ui.add(theme::primary("Admit")).clicked() { act.admin = Some(Cmd::Admit(name.into())); }
+        });
+    });
 }
 
 /// Only the picture. The controls come up while the pointer is near the bottom centre; an idle pointer is hidden.
