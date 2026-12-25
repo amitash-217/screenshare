@@ -26,6 +26,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: ALSA headers (cpal needs them on Linux)
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
       - run: cargo build --release -p sfu -p client
       - run: sh scripts/call-test.sh
 
@@ -33,6 +35,9 @@ jobs:
     name: webrtc-audio-processing build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     continue-on-error: true   # Windows build is unproven; the result is the point
+    env:
+      CC: cl
+      CXX: cl
     strategy:
       fail-fast: false
       matrix:
@@ -40,6 +45,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      # The runner's default C++ compiler is MinGW gcc (from Strawberry Perl), which cannot be linked into the MSVC
+      # Rust target and failed on abseil. Use MSVC for the bundled C++ build.
+      - uses: ilammy/msvc-dev-cmd@v1
       - run: pip install meson ninja
       - run: cargo run --release
         working-directory: spikes/apm-probe
