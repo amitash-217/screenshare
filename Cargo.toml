@@ -10,3 +10,7 @@ serde_json = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 futures-util = "0.3"
+
+# The noise suppression model is unusably slow unoptimised; dependencies are optimised in debug builds too.
+[profile.dev.package."*"]
+opt-level = 2

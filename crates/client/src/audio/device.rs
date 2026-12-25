@@ -236,18 +236,33 @@ fn report(errors: &Errors, what: &str, e: cpal::Error) {
     }
 }
 
+/// Noise suppression runs on its own thread: the model is not `Send` and is too slow to load on an audio callback.
+/// The thread ends when the returned sender is dropped with its stream.
+fn cleanup_thread(out: SyncSender<Vec<f32>>) -> SyncSender<Vec<f32>> {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(8);
+    std::thread::spawn(move || {
+        let mut cleanup = Cleanup::new();
+        while rx.try_recv().is_ok() {} // drop what queued while the model loaded, so it adds no delay
+        while let Ok(mut f) = rx.recv() {
+            cleanup.process(&mut f);
+            let _ = out.try_send(f);
+        }
+    });
+    tx
+}
+
 fn input_stream<T>(dev: &cpal::Device, cfg: &cpal::SupportedStreamConfig, tx: SyncSender<Vec<f32>>, err: Errors, aec: Option<Arc<Aec>>) -> Result<cpal::Stream, String>
 where T: SizedSample + Send + 'static, f32: FromSample<T> {
     let mut chunker = CaptureChunker::new(cfg.sample_rate(), cfg.channels() as usize);
     let mut buf: Vec<f32> = vec![];
-    let mut cleanup = Cleanup::new();
+    let clean = cleanup_thread(tx);
     dev.build_input_stream(
         cfg.config(),
         move |data: &[T], _| {
             buf.clear();
             buf.extend(data.iter().map(|s| f32::from_sample(*s)));
             // Cleaned here, on the device thread, right where the microphone samples arrive.
-            chunker.push(&buf, |mut f| { if let Some(a) = &aec { a.process_capture(&mut f); } cleanup.process(&mut f); let _ = tx.try_send(f); });
+            chunker.push(&buf, |mut f| { if let Some(a) = &aec { a.process_capture(&mut f); } let _ = clean.try_send(f); });
         },
         move |e| report(&err, "microphone", e),
         None,
