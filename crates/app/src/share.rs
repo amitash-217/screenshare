@@ -1,5 +1,5 @@
 //! The share side of the app: start and stop screen capture, decode the share being watched, keep the latest
-//! picture as an egui texture. Capture is macOS only for now (elsewhere `start` says so); watching also works on Windows.
+//! picture as an egui texture. macOS and Windows; elsewhere `start` says so.
 use client::session::{Cmd, VideoOptions};
 use eframe::egui;
 use tokio::sync::mpsc::UnboundedSender;
@@ -9,8 +9,8 @@ pub struct Share {
     confirmed: bool,
     #[cfg(any(target_os = "macos", windows))]
     view: viewer::Viewer,
-    #[cfg(target_os = "macos")]
-    mac: mac::Mac,
+    #[cfg(any(target_os = "macos", windows))]
+    send: sender::Outgoing,
 }
 
 /// Decoding and showing the shared picture.
@@ -76,69 +76,81 @@ mod viewer {
     }
 }
 
-#[cfg(target_os = "macos")]
-mod mac {
+/// Capturing and sending our own screen.
+#[cfg(any(target_os = "macos", windows))]
+mod sender {
     use std::sync::atomic::AtomicBool;
-    use std::sync::mpsc::{Sender, SyncSender};
+    use std::sync::mpsc::{channel, Sender, SyncSender};
     use std::sync::Arc;
 
-    use client::video::capture::Capture;
     use client::video::EncodedFrame;
 
-    pub struct Mac {
+    #[cfg(target_os = "macos")]
+    pub use client::video::capture::Capture;
+    #[cfg(windows)]
+    pub use winvideo::capture::Capture;
+
+    pub struct Outgoing {
         pub capture: Option<Capture>,
         pub frames_in: Sender<EncodedFrame>,
         /// The viewer also shows our own share: our encoded frames are copied into it, so the preview is what viewers get.
         pub preview: SyncSender<EncodedFrame>,
         pub force_idr: Arc<AtomicBool>,
     }
+
+    impl Outgoing {
+        /// Start capturing the main display. Every encoded frame goes to the session and to the preview; a full decoder
+        /// queue only costs the preview a few frames until the next keyframe.
+        pub fn start(&mut self) -> Result<(), String> {
+            let (tx, rx) = channel();
+            self.capture = Some(Capture::start(Default::default(), tx, self.force_idr.clone())?);
+            let (to_session, preview) = (self.frames_in.clone(), self.preview.clone());
+            std::thread::spawn(move || for f in rx {
+                #[cfg(windows)]
+                let f: winvideo::Frame = f;
+                #[cfg(windows)]
+                let f = EncodedFrame { data: f.data, keyframe: f.keyframe, pts_ms: f.pts_ms };
+                let _ = preview.try_send(f.clone());
+                if to_session.send(f).is_err() { break; }
+            });
+            Ok(())
+        }
+    }
 }
 
 impl Share {
     /// Creates the channels the session needs; pass the returned options to `session::Options`.
     pub fn new(ctx: &egui::Context) -> (Self, VideoOptions) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             let (frames_in, input) = std::sync::mpsc::channel();
             let view = viewer::Viewer::new(ctx);
             let video = VideoOptions { input: Some(input), output: Some(view.frames.clone()), ..Default::default() };
-            let mac = mac::Mac { capture: None, frames_in, preview: view.frames.clone(), force_idr: video.force_idr.clone() };
-            (Self { confirmed: false, view, mac }, video)
-        }
-        #[cfg(windows)]
-        {
-            let view = viewer::Viewer::new(ctx);
-            let video = VideoOptions { output: Some(view.frames.clone()), ..Default::default() };
-            (Self { confirmed: false, view }, video)
+            let send = sender::Outgoing { capture: None, frames_in, preview: view.frames.clone(), force_idr: video.force_idr.clone() };
+            (Self { confirmed: false, view, send }, video)
         }
         #[cfg(not(any(target_os = "macos", windows)))]
         { let _ = ctx; (Self { confirmed: false }, VideoOptions::default()) }
     }
 
     pub fn is_capturing(&self) -> bool {
-        #[cfg(target_os = "macos")]
-        { self.mac.capture.is_some() }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(any(target_os = "macos", windows))]
+        { self.send.capture.is_some() }
+        #[cfg(not(any(target_os = "macos", windows)))]
         { false }
     }
 
     /// Start capturing the main display and take the share slot. macOS asks for Screen Recording permission the
     /// first time; until it is granted the capture fails with an error that says so.
     pub fn start(&mut self, cmd: &UnboundedSender<Cmd>) -> Result<(), String> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
-            // Copy every encoded frame to the session (send) and to our own decoder (preview); a full decoder queue only
-            // costs the preview a few frames until the next keyframe.
-            let (cap_tx, cap_rx) = std::sync::mpsc::channel::<client::video::EncodedFrame>();
-            let (to_session, preview) = (self.mac.frames_in.clone(), self.mac.preview.clone());
-            let c = client::video::capture::Capture::start(Default::default(), cap_tx, self.mac.force_idr.clone())?;
-            std::thread::spawn(move || for f in cap_rx { let _ = preview.try_send(f.clone()); if to_session.send(f).is_err() { break; } });
-            self.mac.capture = Some(c);
+            self.send.start()?;
             let _ = cmd.send(Cmd::ShareStart);
             Ok(())
         }
-        #[cfg(not(target_os = "macos"))]
-        { let _ = cmd; Err("Screen sharing is not available on this platform yet".into()) }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        { let _ = cmd; Err("Screen sharing is not available on this platform".into()) }
     }
 
     /// Stop on the user's request.
@@ -156,9 +168,9 @@ impl Share {
     /// Stop capture only (the share slot is already gone). True if a capture was running.
     pub fn end_capture(&mut self) -> bool {
         self.confirmed = false;
-        #[cfg(target_os = "macos")]
-        { self.mac.capture.take().is_some() }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(any(target_os = "macos", windows))]
+        { self.send.capture.take().is_some() }
+        #[cfg(not(any(target_os = "macos", windows)))]
         { false }
     }
 

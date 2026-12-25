@@ -27,6 +27,11 @@ jobs:
       - name: Media Foundation H.264 decoder
         run: cargo test --release -p winvideo -- --nocapture
 
+      # A hosted runner may have no screen to capture; this reports what happens there, the real test is a PC.
+      - name: Screen capture smoke test
+        continue-on-error: true
+        run: cargo run --release -p winvideo --bin wincap -- --out screen.h264
+
       # Without echo cancellation (see notes/step-5a.md): use headphones.
       - name: Build the app
         run: cargo build --release -p app
