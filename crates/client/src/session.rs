@@ -1,6 +1,9 @@
 //! One call: WebSocket signaling, the str0m session, and the voice path. The app (or a test) talks to it with
 //! commands and watches `State`; audio goes in and out as 20 ms frames of mono f32 at 48 kHz.
 //!
+//! A call that drops after it was up (network, server restart) is joined again by itself, keeping mute and screen
+//! share. A refusal (bad token, removed member, the same member joining elsewhere) ends it.
+//!
 //! Playout frames are produced on this task's 20 ms timer. A device adapter must absorb the small difference
 //! between that timer and the device clock (see `audio::resample`).
 use std::net::{IpAddr, SocketAddr};
@@ -68,8 +71,10 @@ pub struct State {
     pub connected: bool,
     pub muted: bool,
     pub members: Vec<MemberInfo>,
-    /// Set when the call ended abnormally (server message, lost connection).
+    /// Set when the call ended abnormally (server message, cannot connect).
     pub error: Option<String>,
+    /// Why the connection dropped, while it is being set up again.
+    pub reconnecting: Option<String>,
     pub frames_sent: u64,
     pub frames_played: u64,
     pub rx: JbStats,
@@ -89,22 +94,80 @@ pub struct Handle {
     pub task: tokio::task::JoinHandle<Result<(), String>>,
 }
 
-pub fn spawn(opts: Options) -> Handle {
-    let (cmd, cmd_rx) = mpsc::unbounded_channel();
+pub fn spawn(mut opts: Options) -> Handle {
+    let (cmd, mut cmd_rx) = mpsc::unbounded_channel();
     let (state_tx, state) = watch::channel(State::default());
     let task = tokio::spawn(async move {
         let mut st = state_tx;
-        let r = run(opts, cmd_rx, &mut st).await;
-        if let Err(e) = &r { st.send_modify(|s| { s.error = Some(e.clone()); s.connected = false; }); }
+        // Encoded frames come from a plain thread; hand them to this task through an async channel so they are sent
+        // the moment they exist, not at the next 20 ms tick.
+        let (vtx, mut vrx) = mpsc::unbounded_channel::<EncodedFrame>();
+        if let Some(input) = opts.video.input.take() {
+            std::thread::spawn(move || for f in input { if vtx.send(f).is_err() { break; } });
+        }
+        let mut s = State { aec_active: opts.aec.is_some(), ..State::default() };
+        let r = keep_connected(&mut opts, &mut cmd_rx, &mut vrx, &mut s, &mut st).await;
+        if let Err(e) = &r { st.send_modify(|s| { s.error = Some(e.clone()); s.connected = false; s.reconnecting = None; }); }
         r
     });
     Handle { cmd, state, task }
 }
 
-async fn run(opts: Options, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, state: &mut watch::Sender<State>) -> Result<(), String> {
+/// What the server says when joining again can work. Anything else it says is a refusal.
+fn passing(server_message: &str) -> bool {
+    ["connection lost", "too slow reading signaling messages", "join ticket expired", "too many pending joins"].contains(&server_message)
+}
+
+enum Ended { Dropped(String), Refused(String) }
+
+impl From<String> for Ended { fn from(e: String) -> Self { Ended::Dropped(e) } }
+impl From<&str> for Ended { fn from(e: &str) -> Self { Ended::Dropped(e.into()) } }
+
+fn server_said(message: String) -> Ended { if passing(&message) { Ended::Dropped(message) } else { Ended::Refused(message) } }
+
+/// Join, and join again after a drop. Returns when the user leaves, the server refuses, or the first attempt fails.
+async fn keep_connected(opts: &mut Options, cmd_rx: &mut mpsc::UnboundedReceiver<Cmd>, vrx: &mut mpsc::UnboundedReceiver<EncodedFrame>, s: &mut State, state: &mut watch::Sender<State>) -> Result<(), String> {
+    let (mut was_up, mut wait) = (false, Duration::from_secs(1));
+    loop {
+        let reason = match run(opts, cmd_rx, vrx, s, state).await {
+            Ok(()) => return Ok(()),
+            Err(Ended::Refused(e)) => return Err(e),
+            Err(Ended::Dropped(e)) => e,
+        };
+        if s.connected { (was_up, wait) = (true, Duration::from_secs(1)); }
+        // A wrong address or a blocked port should be reported, not retried for ever.
+        if !was_up { return Err(reason); }
+        s.connected = false;
+        s.reconnecting = Some(reason);
+        let _ = state.send(State { members: vec![], ..s.clone() });
+        let pause = tokio::time::sleep(wait);
+        tokio::pin!(pause);
+        loop {
+            tokio::select! {
+                _ = &mut pause => break,
+                c = cmd_rx.recv() => match c {
+                    Some(Cmd::Mute(m)) => s.muted = m,
+                    Some(Cmd::ShareStart) => s.sharing = true,
+                    Some(Cmd::ShareStop) => s.sharing = false,
+                    Some(Cmd::KeyframeNeeded) => {}
+                    Some(Cmd::Leave) | None => return Ok(()),
+                },
+            }
+            let _ = state.send(State { members: vec![], ..s.clone() });
+        }
+        while vrx.try_recv().is_ok() {} // old video is of no use
+        // Stays under the server's default of 10 connections a minute.
+        wait = (wait * 2).min(Duration::from_secs(8));
+    }
+}
+
+/// One connection, from joining until the user leaves (`Ok`) or it ends.
+async fn run(opts: &mut Options, cmd_rx: &mut mpsc::UnboundedReceiver<Cmd>, vrx: &mut mpsc::UnboundedReceiver<EncodedFrame>, s: &mut State, state: &mut watch::Sender<State>) -> Result<(), Ended> {
     static CRYPTO: std::sync::Once = std::sync::Once::new();
     CRYPTO.call_once(|| str0m::crypto::from_feature_flags().install_process_default());
 
+    // After a drop the network may have changed (another Wi-Fi).
+    if s.reconnecting.is_some() { if let Some(ip) = local_ip_towards(&opts.server) { opts.local_ip = ip; } }
     let sock = UdpSocket::bind(SocketAddr::new(if opts.local_ip.is_ipv4() { [0, 0, 0, 0].into() } else { [0u16; 8].into() }, 0)).await.map_err(|e| e.to_string())?;
     let local = SocketAddr::new(opts.local_ip, sock.local_addr().map_err(|e| e.to_string())?.port());
     // Our own jitter buffer reorders, so str0m only needs a tiny reordering window.
@@ -119,33 +182,34 @@ async fn run(opts: Options, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, state: &mu
     api.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
     let (offer, pending) = api.apply().ok_or("no offer")?;
 
-    let (mut ws, _) = tokio_tungstenite::connect_async(&opts.server).await.map_err(|e| format!("cannot reach server: {e}"))?;
     let send = |m: &ClientMsg| Message::Text(serde_json::to_string(m).unwrap().into());
-    ws.send(send(&ClientMsg::Join { version: PROTOCOL_VERSION, channel: opts.channel.clone(), token: opts.token.clone() })).await.map_err(|e| e.to_string())?;
-    ws.send(send(&ClientMsg::Offer { sdp: offer.to_sdp_string() })).await.map_err(|e| e.to_string())?;
     let mut members = vec![];
-    let answer = loop {
-        match ws.next().await.ok_or("server closed the connection")?.map_err(|e| e.to_string())? {
-            Message::Text(t) => match serde_json::from_str::<ServerMsg>(&t).map_err(|e| e.to_string())? {
-                ServerMsg::Answer { sdp } => break SdpAnswer::from_sdp_string(&sdp).map_err(|e| e.to_string())?,
-                ServerMsg::Error { message } => return Err(message),
+    // We held the share slot when the connection dropped: take it back, unless someone else has it by now.
+    let mut reshare = s.sharing;
+    let setup = async {
+        let (mut ws, _) = tokio_tungstenite::connect_async(&opts.server).await.map_err(|e| format!("cannot reach server: {e}"))?;
+        ws.send(send(&ClientMsg::Join { version: PROTOCOL_VERSION, channel: opts.channel.clone(), token: opts.token.clone() })).await.map_err(|e| e.to_string())?;
+        ws.send(send(&ClientMsg::Offer { sdp: offer.to_sdp_string() })).await.map_err(|e| e.to_string())?;
+        let mut first_members = None;
+        loop {
+            match ws.next().await.ok_or("server closed the connection")?.map_err(|e| e.to_string())? {
+                Message::Text(t) => match serde_json::from_str::<ServerMsg>(&t).map_err(|e| e.to_string())? {
+                    ServerMsg::Answer { sdp } => return Ok::<_, Ended>((ws, SdpAnswer::from_sdp_string(&sdp).map_err(|e| e.to_string())?, first_members)),
+                    ServerMsg::Presence { members } => first_members = Some(members),
+                    ServerMsg::Error { message } => return Err(server_said(message)),
+                    _ => {}
+                },
+                Message::Close(_) => return Err("server closed the connection".into()),
                 _ => {}
-            },
-            Message::Close(_) => return Err("server closed the connection".into()),
-            _ => {}
+            }
         }
     };
+    let (mut ws, answer, mut presence) = tokio::time::timeout(Duration::from_secs(10), setup).await.map_err(|_| Ended::Dropped("server does not answer".into()))??;
     rtc.sdp_api().accept_answer(pending, answer).map_err(|e| e.to_string())?;
     let opus_pt = rtc.codec_config().find(|p| p.spec().codec == Codec::Opus).map(|p| p.pt()).ok_or("no opus")?;
     let h264_pt = rtc.codec_config().find(|p| p.spec().codec == Codec::H264).map(|p| p.pt()).ok_or("no h264")?;
-    // Encoded frames come from a plain thread; hand them to this task through an async channel so they are sent
-    // the moment they exist, not at the next 20 ms tick.
-    let (vtx, mut vrx) = mpsc::unbounded_channel::<EncodedFrame>();
-    if let Some(input) = opts.video.input {
-        std::thread::spawn(move || for f in input { if vtx.send(f).is_err() { break; } });
-    }
     let force_idr = opts.video.force_idr.clone();
-    let video_out = opts.video.output;
+    let video_out = opts.video.output.clone();
     let t_start = Instant::now();
     // Receive side: wait for a keyframe, ask for one at most once a second, and treat any hole as "need a keyframe".
     let (mut need_key, mut last_vseq, mut last_pli, mut v_mid) = (true, None::<u64>, Instant::now() - Duration::from_secs(10), None::<Mid>);
@@ -153,19 +217,30 @@ async fn run(opts: Options, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, state: &mu
     let aec = opts.aec.clone();
     let mut enc = VoiceEncoder::new()?;
     let mut rx = VoiceReceiver::<Mid>::new();
-    let mut s = State { aec_active: aec.is_some(), ..State::default() };
+    // The server does not know yet that this microphone is muted.
+    if s.muted { ws.send(send(&ClientMsg::Mute { muted: true })).await.map_err(|e| e.to_string())?; }
     let (mut ts, mut buf) = (0u64, vec![0u8; 2048]);
     let mut tick = tokio::time::interval(Duration::from_millis(20));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut next_timeout: Instant;
 
     loop {
+        if let Some(m) = presence.take() {
+            members = m;
+            if std::mem::take(&mut reshare) {
+                if members.iter().any(|x: &MemberInfo| x.sharing) { s.sharing = false; }
+                else {
+                    ws.send(send(&ClientMsg::ShareStart)).await.map_err(|e| e.to_string())?;
+                    force_idr.store(true, Ordering::Relaxed);
+                }
+            }
+        }
         // Drive the Rtc: send what it wants to send, collect events.
         loop {
             match rtc.poll_output().map_err(|e| e.to_string())? {
                 Output::Timeout(t) => { next_timeout = t; break; }
                 Output::Transmit(t) => { let _ = sock.send_to(&t.contents, t.destination).await; }
-                Output::Event(Event::Connected) => s.connected = true,
+                Output::Event(Event::Connected) => { s.connected = true; s.reconnecting = None; }
                 Output::Event(Event::IceConnectionStateChange(IceConnectionState::Disconnected)) => return Err("connection lost".into()),
                 Output::Event(Event::MediaData(d)) if d.params.spec().codec == Codec::H264 => {
                     v_mid = Some(d.mid);
@@ -252,9 +327,9 @@ async fn run(opts: Options, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, state: &mu
             },
             m = ws.next() => match m {
                 Some(Ok(Message::Text(t))) => match serde_json::from_str::<ServerMsg>(&t) {
-                    Ok(ServerMsg::Presence { members: m }) => members = m,
+                    Ok(ServerMsg::Presence { members: m }) => presence = Some(m),
                     Ok(ServerMsg::ShareStopped { .. }) => s.sharing = false,
-                    Ok(ServerMsg::Error { message }) => return Err(message),
+                    Ok(ServerMsg::Error { message }) => return Err(server_said(message)),
                     _ => {}
                 },
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return Err("server closed the connection".into()),

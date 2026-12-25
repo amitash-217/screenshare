@@ -198,7 +198,10 @@ impl eframe::App for App {
             egui::CentralPanel::default().show(root, |ui| {
                 ui.horizontal(|ui| {
                     ui.heading(format!("#{}", self.settings.channel));
-                    ui.label(if st.connected { "Connected" } else { "Connecting..." });
+                    match &st.reconnecting {
+                        Some(why) => ui.colored_label(egui::Color32::from_rgb(200, 120, 0), format!("Reconnecting ({why})...")),
+                        None => ui.label(if st.connected { "Connected" } else { "Connecting..." }),
+                    };
                 });
                 if wanted_aec && !aec_active {
                     ui.colored_label(egui::Color32::from_rgb(200, 120, 0), "Echo cancellation is not available in this build: use headphones.");
