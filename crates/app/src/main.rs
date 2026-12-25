@@ -116,6 +116,8 @@ impl App {
         let (share, video) = share::Share::new(ctx);
         let _guard = self.rt.enter();
         let handle = session::spawn(Options { server: s.server, channel: s.channel, token: s.token, local_ip, capture: cap_rx, playout: play_tx, aec, video });
+        // Join muted; the user turns the microphone on. Queued before the media connects, so nothing is sent first.
+        let _ = handle.cmd.send(Cmd::Mute(true));
         self.call = Some(Call { handle, share, devices, wanted_aec: s.echo_cancellation });
     }
 
