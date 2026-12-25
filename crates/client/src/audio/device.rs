@@ -108,8 +108,9 @@ impl PlayoutFeeder {
     }
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct DeviceList { pub inputs: Vec<String>, pub outputs: Vec<String> }
+/// What is plugged in. Comparing two of these tells whether anything changed, including the system default.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DeviceList { pub inputs: Vec<String>, pub outputs: Vec<String>, pub default_input: Option<String>, pub default_output: Option<String> }
 
 pub fn list_devices() -> DeviceList {
     let host = cpal::default_host();
@@ -117,6 +118,8 @@ pub fn list_devices() -> DeviceList {
     DeviceList {
         inputs: host.input_devices().map(|i| i.filter_map(|d| name(&d)).collect()).unwrap_or_default(),
         outputs: host.output_devices().map(|i| i.filter_map(|d| name(&d)).collect()).unwrap_or_default(),
+        default_input: host.default_input_device().and_then(|d| name(&d)),
+        default_output: host.default_output_device().and_then(|d| name(&d)),
     }
 }
 
@@ -128,10 +131,23 @@ fn find(devs: impl Iterator<Item = cpal::Device>, name: &str) -> Option<cpal::De
 pub struct Running {
     control: Sender<Control>,
     thread: Option<std::thread::JoinHandle<()>>,
-    /// First error reported by either stream (device unplugged, permission denied).
+    /// First error that ends the call (permission denied, a device that keeps failing).
     pub error: Arc<Mutex<Option<String>>>,
-    pub input_name: String,
-    pub output_name: String,
+    status: Arc<Mutex<Status>>,
+}
+
+/// The devices in use now, and why there is no audio if reopening them failed.
+#[derive(Clone, Debug, Default)]
+pub struct Status { pub input_name: String, pub output_name: String, pub warning: Option<String> }
+
+impl Running {
+    pub fn status(&self) -> Status { self.status.lock().unwrap().clone() }
+
+    /// Reopen the streams with these devices (None: the system default), keeping the call. Also call it with the
+    /// current choice when the set of devices changes.
+    pub fn switch(&self, input: Option<&str>, output: Option<&str>) {
+        let _ = self.control.send(Control::Use(input.map(String::from), output.map(String::from)));
+    }
 }
 
 impl Drop for Running {
@@ -141,7 +157,7 @@ impl Drop for Running {
     }
 }
 
-enum Control { Stop, Reopen }
+enum Control { Stop, Reopen, Use(Option<String>, Option<String>) }
 
 /// What the error callback of a stream needs.
 #[derive(Clone)]
@@ -184,52 +200,72 @@ fn open(io: &Io) -> Result<Open, String> {
 /// (sample rate change), both are reopened.
 pub fn start(input: Option<&str>, output: Option<&str>, capture: SyncSender<Vec<f32>>, playout: Receiver<Vec<f32>>, aec: Option<Arc<Aec>>) -> Result<Running, String> {
     let error: Arc<Mutex<Option<String>>> = Default::default();
-    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(String, String), String>>();
+    let status: Arc<Mutex<Status>> = Default::default();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
     let (control_tx, control_rx) = std::sync::mpsc::channel::<Control>();
-    let io = Io { input: input.map(String::from), output: output.map(String::from), capture, playout: Arc::new(Mutex::new(playout)), aec, errors: Errors { slot: error.clone(), control: control_tx.clone() } };
+    let mut io = Io { input: input.map(String::from), output: output.map(String::from), capture, playout: Arc::new(Mutex::new(playout)), aec, errors: Errors { slot: error.clone(), control: control_tx.clone() } };
+    let shown = status.clone();
     let thread = std::thread::spawn(move || {
-        // A Bluetooth headset that is switching modes can refuse the first attempts.
-        let mut first = open(&io);
-        for _ in 0..2 {
-            if first.is_ok() { break; }
-            std::thread::sleep(Duration::from_millis(700));
-            first = open(&io);
-        }
-        let mut streams = match first {
-            Ok(o) => { let _ = ready_tx.send(Ok((o.input_name.clone(), o.output_name.clone()))); Some(o) }
+        let show = |o: &Open| *shown.lock().unwrap() = Status { input_name: o.input_name.clone(), output_name: o.output_name.clone(), warning: None };
+        let mut streams = match open_retrying(&io) {
+            Ok(o) => { show(&o); let _ = ready_tx.send(Ok(())); Some(o) }
             Err(e) => { let _ = ready_tx.send(Err(e)); return; }
         };
         let mut recent: VecDeque<Instant> = VecDeque::new();
-        while let Ok(Control::Reopen) = control_rx.recv() {
+        let mut next = control_rx.recv().ok();
+        while let Some(first) = next {
             drop(streams.take());
-            // Let the device settle, then treat everything reported meanwhile as the same change.
+            // Let the devices settle, then treat everything that arrived meanwhile as one change.
             std::thread::sleep(Duration::from_millis(500));
-            if control_rx.try_iter().any(|c| matches!(c, Control::Stop)) { break; }
-            recent.push_back(Instant::now());
-            while recent.front().is_some_and(|t| t.elapsed() > Duration::from_secs(30)) { recent.pop_front(); }
-            let reopened = if recent.len() > 5 { Err("audio device keeps changing".into()) } else { open(&io) };
-            match reopened {
-                Ok(o) => streams = Some(o),
-                Err(e) => { io.errors.slot.lock().unwrap().get_or_insert(e); break; }
+            let mut chosen = false;
+            let mut stop = false;
+            for c in std::iter::once(first).chain(control_rx.try_iter()) {
+                match c {
+                    Control::Stop => stop = true,
+                    Control::Use(input, output) => { io.input = input; io.output = output; chosen = true; }
+                    Control::Reopen => {}
+                }
             }
+            if stop { break; }
+            // Only reopenings the system forces count towards the limit, not the user's choices.
+            if chosen { recent.clear(); } else { recent.push_back(Instant::now()); }
+            while recent.front().is_some_and(|t| t.elapsed() > Duration::from_secs(30)) { recent.pop_front(); }
+            if recent.len() > 5 { io.errors.slot.lock().unwrap().get_or_insert("audio device keeps failing".into()); break; }
+            match open_retrying(&io) {
+                Ok(o) => { show(&o); streams = Some(o); }
+                // Stay in the call: the next device change or choice tries again.
+                Err(e) => *shown.lock().unwrap() = Status { warning: Some(e), ..Default::default() },
+            }
+            next = control_rx.recv().ok();
         }
     });
     match ready_rx.recv().map_err(|_| "audio thread died".to_string())? {
-        Ok((input_name, output_name)) => Ok(Running { control: control_tx, thread: Some(thread), error, input_name, output_name }),
+        Ok(()) => Ok(Running { control: control_tx, thread: Some(thread), error, status }),
         Err(e) => { let _ = thread.join(); Err(e) }
     }
+}
+
+/// A Bluetooth headset that is switching modes can refuse the first attempts.
+fn open_retrying(io: &Io) -> Result<Open, String> {
+    let mut result = open(io);
+    for _ in 0..2 {
+        if result.is_ok() { break; }
+        std::thread::sleep(Duration::from_millis(700));
+        result = open(io);
+    }
+    result
 }
 
 /// Audio glitches the system reported (buffer under/overruns); the call goes on.
 pub static GLITCHES: AtomicU64 = AtomicU64::new(0);
 
-/// A stream error. Glitches are counted and ignored, an invalidated stream is reopened, anything else (device gone,
-/// permission) ends the call.
+/// A stream error. Glitches are counted and ignored, an invalidated or unplugged device is reopened, anything else
+/// (permission) ends the call.
 fn report(errors: &Errors, what: &str, e: cpal::Error) {
-    use cpal::ErrorKind::{DeviceChanged, RealtimeDenied, StreamInvalidated, Xrun};
+    use cpal::ErrorKind::{DeviceChanged, RealtimeDenied, StreamInvalidated, DeviceNotAvailable, Xrun};
     if matches!(e.kind(), Xrun | DeviceChanged | RealtimeDenied) {
         GLITCHES.fetch_add(1, Relaxed);
-    } else if e.kind() == StreamInvalidated {
+    } else if matches!(e.kind(), StreamInvalidated | DeviceNotAvailable) {
         let _ = errors.control.send(Control::Reopen);
     } else {
         errors.slot.lock().unwrap().get_or_insert(format!("{what}: {e}"));
@@ -379,7 +415,7 @@ mod tests {
                 if until - Instant::now() < Duration::from_secs(3) { late += 1; }
             }
         }
-        eprintln!("mic {} speaker {} frames {frames}, in last 3 s {late}", r.input_name, r.output_name);
+        eprintln!("mic {} speaker {} frames {frames}, in last 3 s {late}", r.status().input_name, r.status().output_name);
         assert_eq!(*r.error.lock().unwrap(), None);
         assert!(late > 100, "capture stopped");
     }
@@ -401,9 +437,29 @@ mod tests {
             if play_tx.try_send(f).is_ok() { n += FRAME; per_second[began.elapsed().as_secs().min(5) as usize] += 1; }
             std::thread::sleep(Duration::from_millis(2));
         }
-        eprintln!("mic {} speaker {} frames taken per second {per_second:?}", r.input_name, r.output_name);
+        eprintln!("mic {} speaker {} frames taken per second {per_second:?}", r.status().input_name, r.status().output_name);
         assert_eq!(*r.error.lock().unwrap(), None);
         assert!(per_second[5] > 40, "speaker stopped taking audio");
+    }
+
+    /// Needs real hardware: every listed microphone in turn, within one call, must deliver audio.
+    #[test]
+    #[ignore]
+    fn real_switching_keeps_capturing() {
+        let (cap_tx, cap_rx) = std::sync::mpsc::sync_channel(8);
+        let (_play_tx, play_rx) = std::sync::mpsc::sync_channel(4);
+        let r = start(None, None, cap_tx, play_rx, None).unwrap();
+        for mic in list_devices().inputs.iter().filter(|n| !n.contains("iPhone")) {
+            r.switch(Some(mic), None);
+            std::thread::sleep(Duration::from_secs(4));
+            while cap_rx.try_recv().is_ok() {}
+            let got = (0..50).filter(|_| cap_rx.recv_timeout(Duration::from_millis(100)).is_ok()).count();
+            let st = r.status();
+            eprintln!("asked {mic}: mic {} speaker {} frames {got}/50 {:?}", st.input_name, st.output_name, st.warning);
+            assert_eq!(&st.input_name, mic);
+            assert!(got > 40);
+        }
+        assert_eq!(*r.error.lock().unwrap(), None);
     }
 
     #[test]
