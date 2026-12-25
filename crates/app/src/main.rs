@@ -21,11 +21,12 @@ struct Settings {
     input: Option<String>,
     output: Option<String>,
     echo_cancellation: bool,
+    volume: u32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { server: "ws://10.0.2.1:8080/ws".into(), channel: "general".into(), token: String::new(), input: None, output: None, echo_cancellation: true }
+        Self { server: "ws://10.0.2.1:8080/ws".into(), channel: "general".into(), token: String::new(), input: None, output: None, echo_cancellation: true, volume: 200 }
     }
 }
 
@@ -192,6 +193,8 @@ impl eframe::App for App {
                     if ui.add_enabled(st.connected, egui::Button::new(if st.sharing { "Stop sharing" } else { "Share screen" })).clicked() { toggle_share = true; }
                     if ui.button("Leave").clicked() { leave = true; }
                 });
+                if ui.add(egui::Slider::new(&mut self.settings.volume, 50..=400).suffix("%").text("Volume")).drag_stopped() { save_settings(&self.settings); }
+                device::VOLUME_PERCENT.store(self.settings.volume, std::sync::atomic::Ordering::Relaxed);
                 ui.add_space(8.0);
                 if st.sharing || someone_else_shares {
                     let who = if st.sharing { "You are" } else { st.members.iter().find(|m| m.sharing).map_or("", |m| m.name.as_str()) };

@@ -5,8 +5,10 @@
 //! Playout: 20 ms frames from the session -> queue -> 48 kHz to device rate with a small rate correction that
 //! keeps the queue near 2 frames (absorbs the difference between the session's timer and the device clock).
 use std::collections::VecDeque;
-use std::sync::mpsc::{Receiver, SyncSender};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
@@ -14,6 +16,16 @@ use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 use super::aec::Aec;
 use super::resample::{DriftResampler, RateControl};
 use super::{FRAME, SAMPLE_RATE};
+
+/// Playback volume in percent; above 100 the peaks are rounded off instead of clipped.
+pub static VOLUME_PERCENT: AtomicU32 = AtomicU32::new(100);
+
+fn amplify(x: f32, gain: f32) -> f32 {
+    const KNEE: f32 = 0.8;
+    let y = x * gain;
+    if gain <= 1.0 || y.abs() <= KNEE { return y; }
+    y.signum() * (KNEE + (1.0 - KNEE) * ((y.abs() - KNEE) / (1.0 - KNEE)).tanh())
+}
 
 /// Device input or output side to the 48 kHz mono frames the session uses.
 pub struct CaptureChunker {
@@ -78,6 +90,8 @@ impl PlayoutFeeder {
             if take == 0 { break; }
             self.scratch.clear();
             self.scratch.extend(self.queue.drain(..take));
+            let g = VOLUME_PERCENT.load(Relaxed) as f32 / 100.0;
+            self.scratch.iter_mut().for_each(|x| *x = amplify(*x, g));
             if let Some(a) = &self.aec { a.process_render(&self.scratch); }
             let mut produced = Vec::with_capacity(need_out + 2);
             self.rs.process(&self.scratch, r, &mut produced);
@@ -111,7 +125,7 @@ fn find(devs: impl Iterator<Item = cpal::Device>, name: &str) -> Option<cpal::De
 
 /// Running capture and playout streams. Dropping it stops them.
 pub struct Running {
-    stop: Option<std::sync::mpsc::Sender<()>>,
+    control: Sender<Control>,
     thread: Option<std::thread::JoinHandle<()>>,
     /// First error reported by either stream (device unplugged, permission denied).
     pub error: Arc<Mutex<Option<String>>>,
@@ -121,75 +135,107 @@ pub struct Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        drop(self.stop.take());
+        let _ = self.control.send(Control::Stop);
         if let Some(t) = self.thread.take() { let _ = t.join(); }
     }
 }
 
+enum Control { Stop, Reopen }
+
+/// What the error callback of a stream needs.
+#[derive(Clone)]
+struct Errors { slot: Arc<Mutex<Option<String>>>, control: Sender<Control> }
+
+/// The session's ends of the audio queues, kept so that reopened streams continue the same call.
+struct Io { input: Option<String>, output: Option<String>, capture: SyncSender<Vec<f32>>, playout: Arc<Mutex<Receiver<Vec<f32>>>>, aec: Option<Arc<Aec>>, errors: Errors }
+
+struct Open { _input: cpal::Stream, _output: cpal::Stream, input_name: String, output_name: String }
+
+fn open(io: &Io) -> Result<Open, String> {
+    let host = cpal::default_host();
+    let in_dev = io.input.as_deref().and_then(|n| host.input_devices().ok().and_then(|d| find(d, n))).or_else(|| host.default_input_device()).ok_or("no microphone found")?;
+    let ics = in_dev.default_input_config().map_err(|e| format!("microphone: {e}"))?;
+    let (capture, aec, errors) = (io.capture.clone(), io.aec.clone(), io.errors.clone());
+    let in_s = match ics.sample_format() {
+        SampleFormat::F32 => input_stream::<f32>(&in_dev, &ics, capture, errors, aec),
+        SampleFormat::I16 => input_stream::<i16>(&in_dev, &ics, capture, errors, aec),
+        SampleFormat::U16 => input_stream::<u16>(&in_dev, &ics, capture, errors, aec),
+        f => Err(format!("microphone sample format {f:?} not supported")),
+    }?;
+    in_s.play().map_err(|e| format!("microphone: {e}"))?;
+    // The speaker is read after the microphone runs: a Bluetooth headset changes its output rate when its mic opens.
+    let out_dev = io.output.as_deref().and_then(|n| host.output_devices().ok().and_then(|d| find(d, n))).or_else(|| host.default_output_device()).ok_or("no speaker found")?;
+    let ocs = out_dev.default_output_config().map_err(|e| format!("speaker: {e}"))?;
+    let (playout, aec, errors) = (io.playout.clone(), io.aec.clone(), io.errors.clone());
+    let out_s = match ocs.sample_format() {
+        SampleFormat::F32 => output_stream::<f32>(&out_dev, &ocs, playout, errors, aec),
+        SampleFormat::I16 => output_stream::<i16>(&out_dev, &ocs, playout, errors, aec),
+        SampleFormat::U16 => output_stream::<u16>(&out_dev, &ocs, playout, errors, aec),
+        f => Err(format!("speaker sample format {f:?} not supported")),
+    }?;
+    out_s.play().map_err(|e| format!("speaker: {e}"))?;
+    let name = |d: &cpal::Device| d.description().map(|x| x.name().to_string()).unwrap_or_default();
+    Ok(Open { input_name: name(&in_dev), output_name: name(&out_dev), _input: in_s, _output: out_s })
+}
+
 /// Open the named devices (None or an unknown name: the system default) and start both streams. The streams live
-/// on their own thread because `cpal::Stream` cannot move between threads.
+/// on their own thread because `cpal::Stream` cannot move between threads. When the system invalidates a stream
+/// (sample rate change), both are reopened.
 pub fn start(input: Option<&str>, output: Option<&str>, capture: SyncSender<Vec<f32>>, playout: Receiver<Vec<f32>>, aec: Option<Arc<Aec>>) -> Result<Running, String> {
-    let (input, output) = (input.map(String::from), output.map(String::from));
     let error: Arc<Mutex<Option<String>>> = Default::default();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(String, String), String>>();
-    let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
-    let err2 = error.clone();
+    let (control_tx, control_rx) = std::sync::mpsc::channel::<Control>();
+    let io = Io { input: input.map(String::from), output: output.map(String::from), capture, playout: Arc::new(Mutex::new(playout)), aec, errors: Errors { slot: error.clone(), control: control_tx.clone() } };
     let thread = std::thread::spawn(move || {
-        let host = cpal::default_host();
-        let built = (|| -> Result<(cpal::Stream, cpal::Stream, String, String), String> {
-            let in_dev = input.as_deref().and_then(|n| host.input_devices().ok().and_then(|d| find(d, n))).or_else(|| host.default_input_device()).ok_or("no microphone found")?;
-            let out_dev = output.as_deref().and_then(|n| host.output_devices().ok().and_then(|d| find(d, n))).or_else(|| host.default_output_device()).ok_or("no speaker found")?;
-            let in_name = in_dev.description().map(|d| d.name().to_string()).unwrap_or_default();
-            let out_name = out_dev.description().map(|d| d.name().to_string()).unwrap_or_default();
-            let ics = in_dev.default_input_config().map_err(|e| format!("microphone: {e}"))?;
-            let ocs = out_dev.default_output_config().map_err(|e| format!("speaker: {e}"))?;
-            let e1 = err2.clone();
-            let e2 = err2.clone();
-            let in_s = match ics.sample_format() {
-                SampleFormat::F32 => input_stream::<f32>(&in_dev, &ics, capture, e1, aec.clone()),
-                SampleFormat::I16 => input_stream::<i16>(&in_dev, &ics, capture, e1, aec.clone()),
-                SampleFormat::U16 => input_stream::<u16>(&in_dev, &ics, capture, e1, aec.clone()),
-                f => Err(format!("microphone sample format {f:?} not supported")),
-            }?;
-            let out_s = match ocs.sample_format() {
-                SampleFormat::F32 => output_stream::<f32>(&out_dev, &ocs, playout, e2, aec.clone()),
-                SampleFormat::I16 => output_stream::<i16>(&out_dev, &ocs, playout, e2, aec.clone()),
-                SampleFormat::U16 => output_stream::<u16>(&out_dev, &ocs, playout, e2, aec.clone()),
-                f => Err(format!("speaker sample format {f:?} not supported")),
-            }?;
-            in_s.play().map_err(|e| format!("microphone: {e}"))?;
-            out_s.play().map_err(|e| format!("speaker: {e}"))?;
-            Ok((in_s, out_s, in_name, out_name))
-        })();
-        match built {
-            Ok((i, o, in_name, out_name)) => {
-                let _ = ready_tx.send(Ok((in_name, out_name)));
-                let _ = stop_rx.recv(); // returns when `Running` is dropped
-                drop((i, o));
+        // A Bluetooth headset that is switching modes can refuse the first attempts.
+        let mut first = open(&io);
+        for _ in 0..2 {
+            if first.is_ok() { break; }
+            std::thread::sleep(Duration::from_millis(700));
+            first = open(&io);
+        }
+        let mut streams = match first {
+            Ok(o) => { let _ = ready_tx.send(Ok((o.input_name.clone(), o.output_name.clone()))); Some(o) }
+            Err(e) => { let _ = ready_tx.send(Err(e)); return; }
+        };
+        let mut recent: VecDeque<Instant> = VecDeque::new();
+        while let Ok(Control::Reopen) = control_rx.recv() {
+            drop(streams.take());
+            // Let the device settle, then treat everything reported meanwhile as the same change.
+            std::thread::sleep(Duration::from_millis(500));
+            if control_rx.try_iter().any(|c| matches!(c, Control::Stop)) { break; }
+            recent.push_back(Instant::now());
+            while recent.front().is_some_and(|t| t.elapsed() > Duration::from_secs(30)) { recent.pop_front(); }
+            let reopened = if recent.len() > 5 { Err("audio device keeps changing".into()) } else { open(&io) };
+            match reopened {
+                Ok(o) => streams = Some(o),
+                Err(e) => { io.errors.slot.lock().unwrap().get_or_insert(e); break; }
             }
-            Err(e) => { let _ = ready_tx.send(Err(e)); }
         }
     });
     match ready_rx.recv().map_err(|_| "audio thread died".to_string())? {
-        Ok((input_name, output_name)) => Ok(Running { stop: Some(stop_tx), thread: Some(thread), error, input_name, output_name }),
+        Ok((input_name, output_name)) => Ok(Running { control: control_tx, thread: Some(thread), error, input_name, output_name }),
         Err(e) => { let _ = thread.join(); Err(e) }
     }
 }
 
 /// Audio glitches the system reported (buffer under/overruns); the call goes on.
-pub static GLITCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static GLITCHES: AtomicU64 = AtomicU64::new(0);
 
-/// A stream error. Glitches are counted and ignored; anything else (device gone, permission) ends the call.
-fn report(slot: &Mutex<Option<String>>, what: &str, e: cpal::Error) {
-    use cpal::ErrorKind::{DeviceChanged, RealtimeDenied, Xrun};
+/// A stream error. Glitches are counted and ignored, an invalidated stream is reopened, anything else (device gone,
+/// permission) ends the call.
+fn report(errors: &Errors, what: &str, e: cpal::Error) {
+    use cpal::ErrorKind::{DeviceChanged, RealtimeDenied, StreamInvalidated, Xrun};
     if matches!(e.kind(), Xrun | DeviceChanged | RealtimeDenied) {
-        GLITCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        GLITCHES.fetch_add(1, Relaxed);
+    } else if e.kind() == StreamInvalidated {
+        let _ = errors.control.send(Control::Reopen);
     } else {
-        slot.lock().unwrap().get_or_insert(format!("{what}: {e}"));
+        errors.slot.lock().unwrap().get_or_insert(format!("{what}: {e}"));
     }
 }
 
-fn input_stream<T>(dev: &cpal::Device, cfg: &cpal::SupportedStreamConfig, tx: SyncSender<Vec<f32>>, err: Arc<Mutex<Option<String>>>, aec: Option<Arc<Aec>>) -> Result<cpal::Stream, String>
+fn input_stream<T>(dev: &cpal::Device, cfg: &cpal::SupportedStreamConfig, tx: SyncSender<Vec<f32>>, err: Errors, aec: Option<Arc<Aec>>) -> Result<cpal::Stream, String>
 where T: SizedSample + Send + 'static, f32: FromSample<T> {
     let mut chunker = CaptureChunker::new(cfg.sample_rate(), cfg.channels() as usize);
     let mut buf: Vec<f32> = vec![];
@@ -206,7 +252,7 @@ where T: SizedSample + Send + 'static, f32: FromSample<T> {
     ).map_err(|e| format!("microphone: {e}"))
 }
 
-fn output_stream<T>(dev: &cpal::Device, cfg: &cpal::SupportedStreamConfig, rx: Receiver<Vec<f32>>, err: Arc<Mutex<Option<String>>>, aec: Option<Arc<Aec>>) -> Result<cpal::Stream, String>
+fn output_stream<T>(dev: &cpal::Device, cfg: &cpal::SupportedStreamConfig, rx: Arc<Mutex<Receiver<Vec<f32>>>>, err: Errors, aec: Option<Arc<Aec>>) -> Result<cpal::Stream, String>
 where T: SizedSample + FromSample<f32> + Send + 'static {
     let mut feeder = PlayoutFeeder::new(cfg.sample_rate(), cfg.channels() as usize);
     feeder.set_aec(aec);
@@ -216,7 +262,8 @@ where T: SizedSample + FromSample<f32> + Send + 'static {
         move |data: &mut [T], _| {
             buf.clear();
             buf.resize(data.len(), 0.0);
-            feeder.fill(&mut buf, || rx.try_recv().ok());
+            let rx = rx.try_lock().ok(); // never contended: one output stream at a time
+            feeder.fill(&mut buf, || rx.as_ref().and_then(|r| r.try_recv().ok()));
             for (o, s) in data.iter_mut().zip(&buf) { *o = T::from_sample(*s); }
         },
         move |e| report(&err, "speaker", e),
@@ -290,6 +337,34 @@ mod tests {
     fn a_slow_session_clock_does_not_starve_the_device() {
         let (_f, _, steady) = run_playout(48_000, 1, -500.0, 180);
         assert_eq!(steady, 0, "output frames with no data after start-up");
+    }
+
+    #[test]
+    fn amplify_is_louder_and_never_clips() {
+        assert_eq!(amplify(0.5, 1.0), 0.5);
+        assert_eq!(amplify(0.1, 3.0), 0.1 * 3.0);
+        assert!(amplify(0.9, 4.0) <= 1.0 && amplify(-0.9, 4.0) >= -1.0);
+        assert!(amplify(0.4, 3.0) > amplify(0.3, 3.0));
+    }
+
+    /// Needs real hardware: `cargo test -p client real_devices -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_devices_keep_running() {
+        let (cap_tx, cap_rx) = std::sync::mpsc::sync_channel(8);
+        let (_play_tx, play_rx) = std::sync::mpsc::sync_channel(4);
+        let r = start(None, None, cap_tx, play_rx, None).unwrap();
+        let until = Instant::now() + Duration::from_secs(8);
+        let (mut frames, mut late) = (0, 0);
+        while Instant::now() < until {
+            if cap_rx.recv_timeout(Duration::from_millis(100)).is_ok() {
+                frames += 1;
+                if until - Instant::now() < Duration::from_secs(3) { late += 1; }
+            }
+        }
+        eprintln!("mic {} speaker {} frames {frames}, in last 3 s {late}", r.input_name, r.output_name);
+        assert_eq!(*r.error.lock().unwrap(), None);
+        assert!(late > 100, "capture stopped");
     }
 
     #[test]
