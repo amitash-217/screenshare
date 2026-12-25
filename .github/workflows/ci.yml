@@ -1,4 +1,4 @@
-# Step 1b gate. Not yet run on GitHub: the project has no remote. First run reports the Windows results.
+# Windows: client tests, encoder check and the app build (uploaded as an artifact). Ubuntu: SFU and call test.
 name: ci
 on: [push, pull_request]
 
@@ -24,6 +24,15 @@ jobs:
           cargo run --release -p winvideo --bin winenc -- --out win.h264
           cargo run --release -p client --bin h264check -- win.h264
 
+      # Without echo cancellation (see notes/step-5a.md): use headphones.
+      - name: Build the app
+        run: cargo build --release -p app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshare-windows
+          path: target/release/screenshare.exe
+          if-no-files-found: error
+
   sfu-and-call:
     name: sfu and call test (ubuntu)
     runs-on: ubuntu-latest
@@ -35,30 +44,3 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
       - run: cargo build --release -p sfu -p client
       - run: sh scripts/call-test.sh
-
-  echo-cancellation-build:
-    name: webrtc-audio-processing build (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    continue-on-error: true   # Windows build is unproven; the result is the point
-    env:
-      CC: cl
-      CXX: cl
-      CXXFLAGS: /std:c++20   # C++ only (designated initializers); _CL_ also hit the C probes and broke meson
-      CARGO_TARGET_DIR: D:\t   # short path: abseil's deep file names exceed the Windows 260-character limit otherwise
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      # The runner's default C++ compiler is MinGW gcc (from Strawberry Perl), which cannot be linked into the MSVC
-      # Rust target and failed on abseil. Use MSVC for the bundled C++ build.
-      - uses: ilammy/msvc-dev-cmd@v1
-      - run: pip install meson ninja
-      - run: cargo run --release
-        working-directory: spikes/apm-probe
-      - run: cargo test -p client --features aec --test echo -- --nocapture
-      - run: cargo build --release -p app
-        env:
-          ECHO_SYNTHETIC: "1"   # no macOS speech synthesizer on Windows; the test is written to pass with the stand-in

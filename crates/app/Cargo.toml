@@ -8,9 +8,13 @@ name = "screenshare"
 path = "src/main.rs"
 
 [dependencies]
-client = { path = "../client", features = ["aec"] }
+client = { path = "../client" }
 proto = { path = "../proto" }
 tokio = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 eframe = { version = "0.35", default-features = false, features = ["glow", "default_fonts"] }
+
+# Echo cancellation on macOS only: the upstream crate does not build with MSVC. Elsewhere the app warns to use headphones.
+[target.'cfg(target_os = "macos")'.dependencies]
+client = { path = "../client", features = ["aec"] }
