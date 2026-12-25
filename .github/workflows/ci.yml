@@ -38,6 +38,7 @@ jobs:
     env:
       CC: cl
       CXX: cl
+      CARGO_TARGET_DIR: D:\t   # short path: abseil's deep file names exceed the Windows 260-character limit otherwise
     strategy:
       fail-fast: false
       matrix:
