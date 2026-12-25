@@ -22,12 +22,11 @@ struct Settings {
     input: Option<String>,
     output: Option<String>,
     echo_cancellation: bool,
-    volume: u32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { server: "ws://10.0.2.1:8080/ws".into(), channel: "general".into(), token: String::new(), input: None, output: None, echo_cancellation: true, volume: 200 }
+        Self { server: "ws://10.0.2.1:8080/ws".into(), channel: "general".into(), token: String::new(), input: None, output: None, echo_cancellation: true }
     }
 }
 
@@ -212,8 +211,6 @@ impl eframe::App for App {
                     if ui.add_enabled(st.connected, egui::Button::new(if st.sharing { "Stop sharing" } else { "Share screen" })).clicked() { toggle_share = true; }
                     if ui.button("Leave").clicked() { leave = true; }
                 });
-                if ui.add(egui::Slider::new(&mut self.settings.volume, 50..=400).suffix("%").text("Volume")).drag_stopped() { save_settings(&self.settings); }
-                device::VOLUME_PERCENT.store(self.settings.volume, std::sync::atomic::Ordering::Relaxed);
                 let before = (self.settings.input.clone(), self.settings.output.clone());
                 Self::device_combo(ui, "Microphone", &mut self.settings.input, &self.devs.inputs);
                 Self::device_combo(ui, "Speaker", &mut self.settings.output, &self.devs.outputs);

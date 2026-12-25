@@ -5,7 +5,7 @@
 //! Playout: 20 ms frames from the session -> queue -> 48 kHz to device rate with a small rate correction that
 //! keeps the queue near 2 frames (absorbs the difference between the session's timer and the device clock).
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -18,8 +18,8 @@ use super::cleanup::Cleanup;
 use super::resample::{DriftResampler, RateControl};
 use super::{FRAME, SAMPLE_RATE};
 
-/// Playback volume in percent; above 100 the peaks are rounded off instead of clipped.
-pub static VOLUME_PERCENT: AtomicU32 = AtomicU32::new(100);
+/// Playback gain (400%); the peaks are rounded off instead of clipped.
+const PLAYBACK_GAIN: f32 = 4.0;
 
 pub(super) fn amplify(x: f32, gain: f32) -> f32 {
     const KNEE: f32 = 0.8;
@@ -91,8 +91,7 @@ impl PlayoutFeeder {
             if take == 0 { break; }
             self.scratch.clear();
             self.scratch.extend(self.queue.drain(..take));
-            let g = VOLUME_PERCENT.load(Relaxed) as f32 / 100.0;
-            self.scratch.iter_mut().for_each(|x| *x = amplify(*x, g));
+            self.scratch.iter_mut().for_each(|x| *x = amplify(*x, PLAYBACK_GAIN));
             if let Some(a) = &self.aec { a.process_render(&self.scratch); }
             let mut produced = Vec::with_capacity(need_out + 2);
             self.rs.process(&self.scratch, r, &mut produced);
