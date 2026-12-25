@@ -1,0 +1,10 @@
+[package]
+name = "str0m-loopback"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+str0m = "0.26"
+
+[workspace]

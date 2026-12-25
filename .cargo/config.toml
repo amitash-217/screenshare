@@ -1,0 +1,5 @@
+# Build libopus from the source vendored in audiopus_sys. No pkg-config or system libopus needed (macOS and Windows CI).
+[env]
+LIBOPUS_NO_PKG = "1"
+# The vendored opus CMakeLists is older than what CMake 4 accepts.
+CMAKE_POLICY_VERSION_MINIMUM = "3.5"

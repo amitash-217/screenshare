@@ -1,0 +1,16 @@
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "screenshare"
+path = "src/main.rs"
+
+[dependencies]
+client = { path = "../client", features = ["aec"] }
+proto = { path = "../proto" }
+tokio = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+eframe = { version = "0.35", default-features = false, features = ["glow", "default_fonts"] }

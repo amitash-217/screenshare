@@ -1,0 +1,40 @@
+# SFU config used by the local test scripts. Tokens are test values only; never use them on a real server.
+[server]
+bind = "127.0.0.1:3478"
+advertise = "127.0.0.1:3478"
+http = "127.0.0.1:8080"
+
+# Scripts open many clients from one IP in quick succession.
+[limits]
+connections_per_minute_per_ip = 1000
+stun_per_second_per_ip = 1000
+
+[[channel]]
+name = "general"
+[[member]]
+name = "alice"
+token = "alice-token-0123456789abcdef"
+[[member]]
+name = "bob"
+token = "bob-token-0123456789abcdef"
+[[member]]
+name = "carol"
+token = "carol-token-0123456789abcdef"
+[[member]]
+name = "dave"
+token = "dave-token-0123456789abcdef"
+[[member]]
+name = "erin"
+token = "erin-token-0123456789abcdef"
+[[member]]
+name = "s"
+token = "s-token-0123456789abcdef"
+[[member]]
+name = "v1"
+token = "v1-token-0123456789abcdef"
+[[member]]
+name = "v2"
+token = "v2-token-0123456789abcdef"
+[[member]]
+name = "v3"
+token = "v3-token-0123456789abcdef"

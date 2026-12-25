@@ -1,0 +1,30 @@
+# Example SFU config. Copy to sfu.toml, set the addresses, and give each member a token from `sfu --gen-token`.
+# Keep the file private (chmod 600): it holds the tokens. Edits are picked up within a few seconds;
+# removing a member or changing its token disconnects that member, and a file that does not parse is ignored.
+
+[server]
+# UDP socket for media.
+bind = "0.0.0.0:3478"
+# The one address clients send media to: the WireGuard address, the LAN address, or the VPS public IP.
+advertise = "10.0.2.1:3478"
+# Signaling WebSocket, plain ws://. Put a reverse proxy (for example Caddy) in front for wss:// and a domain name.
+http = "127.0.0.1:8080"
+# Set true only behind a proxy you control that sets X-Forwarded-For; limits then apply per real client IP.
+trust_forwarded_for = false
+
+# Optional. These are the defaults.
+# [limits]
+# packet_queue = 1024
+# pending_tickets_per_member = 4
+# unauthenticated_connections = 32
+# connections_per_minute_per_ip = 10
+# stun_per_second_per_ip = 20
+# ticket_seconds = 30
+# handshake_seconds = 5
+
+[[channel]]
+name = "general"
+
+[[member]]
+name = "alice"
+token = "REPLACE-WITH-OUTPUT-OF-sfu---gen-token"

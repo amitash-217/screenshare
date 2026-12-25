@@ -1,0 +1,43 @@
+[package]
+name = "client"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+proto = { path = "../proto" }
+str0m = { workspace = true }
+tokio = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+futures-util = { workspace = true }
+tokio-tungstenite = "0.26"
+opus = "0.3"
+audiopus_sys = { version = "0.2", features = ["static"] }
+# Echo cancellation (WebRTC AEC3). Off by default: the bundled build needs meson and ninja.
+webrtc-audio-processing = { version = "2.1.0", features = ["bundled"], optional = true }
+cpal = "0.18.2"
+
+[features]
+aec = ["dep:webrtc-audio-processing"]
+
+# Crypto backend per OS (str0m picks among enabled backends). Linux builds exist for dev only.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+str0m = { workspace = true, features = ["apple-crypto"] }
+
+[target.'cfg(windows)'.dependencies]
+str0m = { workspace = true, features = ["wincrypto"] }
+
+[target.'cfg(not(any(target_vendor = "apple", windows)))'.dependencies]
+str0m = { workspace = true, features = ["aws-lc-rs"] }
+
+# VideoToolbox bindings (macOS only)
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = "0.3"
+objc2-core-media = "0.3"
+objc2-core-video = "0.3"
+objc2-video-toolbox = "0.3"
+# Screen capture (ScreenCaptureKit)
+screencapturekit = "12"
+
+[dev-dependencies]
+sfu = { path = "../sfu" }
