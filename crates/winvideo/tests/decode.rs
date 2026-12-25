@@ -24,10 +24,13 @@ fn access_units(d: &[u8]) -> Vec<&[u8]> {
 fn decode_all<'a>(units: impl IntoIterator<Item = &'a [u8]>) -> Vec<Picture> {
     let mut dec = Decoder::new().expect("decoder");
     let mut out = vec![];
+    let mut lag = vec![];
     for (n, u) in units.into_iter().enumerate() {
         out.extend(dec.decode(u, n as i64 * 33).expect("decode"));
-        assert!(out.len() + 1 >= n + 1, "decoder is holding pictures back: {} in, {} out", n + 1, out.len());
+        lag.push(n + 1 - out.len());
     }
+    let worst = lag.iter().copied().max().unwrap_or(0);
+    assert!(worst <= 1, "decoder holds back up to {worst} pictures; lag after each input: {lag:?}");
     out
 }
 

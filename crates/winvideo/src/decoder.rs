@@ -6,6 +6,10 @@ use windows::core::Result;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 
+/// An access unit delimiter. The decoder only knows a picture is complete when something follows it; the Mac encoder
+/// does not send delimiters, so one is appended to every access unit.
+const DELIMITER: [u8; 6] = [0, 0, 0, 1, 0x09, 0xf0];
+
 /// One decoded picture, tightly packed RGBA.
 pub struct Picture {
     pub width: usize,
@@ -90,6 +94,7 @@ impl Decoder {
 
     /// Decode one access unit and return the pictures that are ready.
     pub fn decode(&mut self, data: &[u8], pts_ms: i64) -> Result<Vec<Picture>> {
+        let data = &[data, &DELIMITER].concat()[..];
         unsafe {
             let buffer = MFCreateMemoryBuffer(data.len() as u32)?;
             let mut p = std::ptr::null_mut();
