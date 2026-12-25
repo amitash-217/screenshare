@@ -1,5 +1,7 @@
 //! Screen share app: connect, join a channel, talk, share the screen, watch the share.
 mod share;
+mod theme;
+mod view;
 
 use std::path::PathBuf;
 use std::sync::mpsc::sync_channel;
@@ -76,9 +78,9 @@ struct App {
     error: Option<String>,
     show_token: bool,
     notice: Option<String>,
+    view: view::ViewState,
 }
 
-const DEFAULT_DEVICE: &str = "System default";
 
 impl App {
     fn new() -> Self {
@@ -91,7 +93,7 @@ impl App {
             let now = device::list_devices();
             *out.lock().unwrap() = now;
         });
-        Self { rt, settings: load_settings(), devs, found, call: None, error: None, show_token: false, notice: None }
+        Self { rt, settings: load_settings(), devs, found, call: None, error: None, show_token: false, notice: None, view: Default::default() }
     }
 
     fn join(&mut self, ctx: &egui::Context) {
@@ -127,14 +129,6 @@ impl App {
             // Dropping `devices` stops the audio streams; the session task ends by itself after Leave.
         }
     }
-
-    fn device_combo(ui: &mut egui::Ui, label: &str, choice: &mut Option<String>, names: &[String]) {
-        let shown = choice.clone().unwrap_or_else(|| DEFAULT_DEVICE.into());
-        egui::ComboBox::from_label(label).selected_text(shown).show_ui(ui, |ui| {
-            ui.selectable_value(choice, None, DEFAULT_DEVICE);
-            for n in names { ui.selectable_value(choice, Some(n.clone()), n); }
-        });
-    }
 }
 
 impl eframe::App for App {
@@ -143,7 +137,7 @@ impl eframe::App for App {
         if let Some(c) = &mut self.call {
             let sharing = c.handle.state.borrow().sharing;
             if c.share.lost_slot(sharing) {
-                self.notice = Some("Another member started sharing; your share stopped.".into());
+                self.notice = Some("Another member started sharing; your share stopped".into());
             }
         }
         // Devices plugged in, removed, or a new system default: reopen the audio with the same choice.
@@ -166,124 +160,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = root.ctx().clone();
-        if let Some(c) = &mut self.call {
-            let st = c.handle.state.borrow().clone();
-            let audio = c.devices.status();
-            egui::Panel::bottom("stats").show(root, |ui| {
-                let r = st.rx;
-                let aec = match (st.aec_active, st.aec_erle_db, st.aec_delay_ms) {
-                    (true, e, d) => format!("echo cancellation on (ERLE {} dB, delay {} ms)", e.map_or("-".into(), |x| format!("{x:.0}")), d.map_or("-".into(), |x| x.to_string())),
-                    (false, ..) => "echo cancellation off".into(),
-                };
-                ui.label(format!("sent {} frames, jitter buffer {} frames, concealed {}, recovered {}, late {}, audio glitches {}  |  {aec}  |  mic: {}  speaker: {}",
-                    st.frames_sent, r.target, r.concealed, r.recovered, r.late, device::GLITCHES.load(std::sync::atomic::Ordering::Relaxed), audio.input_name, audio.output_name));
-            });
-            egui::Panel::left("members").min_size(180.0).show(root, |ui| {
-                ui.heading("In this channel");
-                for m in &st.members {
-                    ui.horizontal(|ui| {
-                        ui.label(&m.name);
-                        if m.muted { ui.weak("muted"); }
-                        if m.sharing { ui.weak("sharing"); }
-                    });
-                }
-            });
-            let mut leave = false;
-            let someone_else_shares = !st.sharing && st.members.iter().any(|m| m.sharing);
-            let tex = c.share.picture(&c.handle.cmd).filter(|_| someone_else_shares || st.sharing).cloned();
-            if !someone_else_shares && !st.sharing { c.share.clear_picture(); }
-            let (wanted_aec, aec_active) = (c.wanted_aec, st.aec_active);
-            let mut toggle_share = false;
-            egui::CentralPanel::default().show(root, |ui| {
-                ui.horizontal(|ui| {
-                    ui.heading(format!("#{}", self.settings.channel));
-                    match &st.reconnecting {
-                        Some(why) => ui.colored_label(egui::Color32::from_rgb(200, 120, 0), format!("Reconnecting ({why})...")),
-                        None => ui.label(if st.connected { "Connected" } else { "Connecting..." }),
-                    };
-                });
-                if wanted_aec && !aec_active {
-                    ui.colored_label(egui::Color32::from_rgb(200, 120, 0), "Echo cancellation is not available in this build: use headphones.");
-                } else if !wanted_aec {
-                    ui.colored_label(egui::Color32::from_rgb(200, 120, 0), "Echo cancellation is off: use headphones.");
-                }
-                if let Some(w) = &audio.warning { ui.colored_label(egui::Color32::from_rgb(200, 40, 40), format!("No audio: {w}")); }
-                if let Some(n) = &self.notice { ui.colored_label(egui::Color32::from_rgb(200, 120, 0), n); }
-                if let Some(e) = &self.error { ui.colored_label(egui::Color32::from_rgb(200, 40, 40), e); }
-                ui.horizontal(|ui| {
-                    if ui.button(if st.muted { "Unmute" } else { "Mute" }).clicked() { let _ = c.handle.cmd.send(Cmd::Mute(!st.muted)); }
-                    if ui.add_enabled(st.connected, egui::Button::new(if st.sharing { "Stop sharing" } else { "Share screen" })).clicked() { toggle_share = true; }
-                    if ui.button("Leave").clicked() { leave = true; }
-                });
-                let before = (self.settings.input.clone(), self.settings.output.clone());
-                Self::device_combo(ui, "Microphone", &mut self.settings.input, &self.devs.inputs);
-                Self::device_combo(ui, "Speaker", &mut self.settings.output, &self.devs.outputs);
-                if (&self.settings.input, &self.settings.output) != (&before.0, &before.1) {
-                    c.devices.switch(self.settings.input.as_deref(), self.settings.output.as_deref());
-                    save_settings(&self.settings);
-                }
-                ui.add_space(8.0);
-                if st.sharing || someone_else_shares {
-                    let who = if st.sharing { "You are" } else { st.members.iter().find(|m| m.sharing).map_or("", |m| m.name.as_str()) };
-                    match &tex {
-                        Some(t) => {
-                            if st.sharing { ui.label("You are sharing your screen. This is what the others see; this window is not part of it."); }
-                            let avail = ui.available_size();
-                            let size = t.size_vec2();
-                            let k = (avail.x / size.x).min(avail.y / size.y).max(0.01);
-                            ui.image((t.id(), size * k));
-                        }
-                        None => { ui.label(format!("{who} sharing; waiting for the picture...")); }
-                    }
-                } else {
-                    ui.weak("Nobody is sharing.");
-                }
-            });
-            if toggle_share {
-                self.notice = None;
-                self.error = None;
-                if c.share.is_capturing() { c.share.stop(&c.handle.cmd); }
-                else if let Err(e) = c.share.start(&c.handle.cmd) { self.error = Some(e); }
-            }
-            if leave { self.leave(); }
-            ctx.request_repaint_after(Duration::from_millis(100));
-        } else {
-            egui::CentralPanel::default().show(root, |ui| {
-                ui.heading("Join a channel");
-                if let Some(e) = &self.error { ui.colored_label(egui::Color32::from_rgb(200, 40, 40), e); }
-                egui::Grid::new("form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                    ui.label("Server");
-                    ui.add(egui::TextEdit::singleline(&mut self.settings.server).desired_width(320.0));
-                    ui.end_row();
-                    ui.label("Channel");
-                    ui.add(egui::TextEdit::singleline(&mut self.settings.channel).desired_width(320.0));
-                    ui.end_row();
-                    ui.label("Token");
-                    ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.settings.token).password(!self.show_token).desired_width(260.0));
-                        ui.checkbox(&mut self.show_token, "show");
-                    });
-                    ui.end_row();
-                    ui.label("Microphone");
-                    Self::device_combo(ui, "", &mut self.settings.input, &self.devs.inputs);
-                    ui.end_row();
-                    ui.label("Speaker");
-                    Self::device_combo(ui, " ", &mut self.settings.output, &self.devs.outputs);
-                    ui.end_row();
-                });
-                ui.checkbox(&mut self.settings.echo_cancellation, "Echo cancellation (turn off when using headphones)");
-                let mut join = false;
-                ui.horizontal(|ui| {
-                    let ready = !self.settings.server.is_empty() && !self.settings.channel.is_empty() && !self.settings.token.is_empty();
-                    if ui.add_enabled(ready, egui::Button::new("Join")).clicked() { join = true; }
-                });
-                if join { self.join(&ctx); }
-                ui.add_space(12.0);
-                ui.weak("The token is saved on this computer in the settings file.");
-                ctx.request_repaint_after(Duration::from_secs(1));
-            });
-        }
+        if self.call.is_some() { self.call_screen(root); } else { self.join_screen(root); }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) { self.leave(); }
@@ -291,8 +168,8 @@ impl eframe::App for App {
 
 fn main() -> eframe::Result {
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1000.0, 640.0]).with_title("Screen Share"),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1040.0, 680.0]).with_min_inner_size([720.0, 520.0]).with_title("Screen Share"),
         ..Default::default()
     };
-    eframe::run_native("Screen Share", opts, Box::new(|_cc| Ok(Box::new(App::new()))))
+    eframe::run_native("Screen Share", opts, Box::new(|cc| { theme::apply(&cc.egui_ctx); Ok(Box::new(App::new())) }))
 }

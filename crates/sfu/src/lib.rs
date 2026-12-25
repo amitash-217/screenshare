@@ -118,6 +118,8 @@ struct Session {
     v_rx: Option<Mid>,
     v_tx: Option<Mid>,
     v_tx_init: bool,
+    /// Subtracted from the channel's video sequence numbers for this subscriber; see `subscriber_seq`.
+    v_seq_base: Option<u64>,
     next: Instant,
     last_rx: Instant,
     dead: bool,
@@ -179,6 +181,13 @@ fn ask_sharer_for_keyframe(sessions: &mut [Session], chan: &mut ChanState, now: 
     }
 }
 
+/// SRTP receivers assume a new stream starts in its first 65536 packets (rollover counter 0), and that counter is never
+/// sent. The channel's numbering keeps growing across shares, so each subscriber's copy restarts near zero. The 1000
+/// leaves room for packets that arrive just before the first one seen.
+fn subscriber_seq(base: &mut Option<u64>, seq: u64) -> Option<u64> {
+    seq.checked_sub(*base.get_or_insert_with(|| seq.saturating_sub(1000)))
+}
+
 /// Forward the sharer's H.264 RTP unchanged. Source sequence numbers are kept so subscribers can NACK.
 fn forward_video(sessions: &mut [Session], from: usize, p: &RtpPacket, chan: &mut ChanState, now: Instant, touched: &mut Vec<usize>) {
     let from_id = sessions[from].id;
@@ -198,12 +207,13 @@ fn forward_video(sessions: &mut [Session], from: usize, p: &RtpPacket, chan: &mu
         let s = &mut sessions[d];
         let Some(mid) = s.v_tx else { continue };
         let first = !s.v_tx_init;
+        let Some(seq) = subscriber_seq(&mut s.v_seq_base, out_seq) else { continue };
         if let Some(tx) = s.rtc.direct_api().stream_tx_by_mid(mid, None) {
             if first {
                 tx.set_rtx_cache(512, Duration::from_secs(2), None);
                 s.v_tx_init = true;
             }
-            tx.write_rtp(RtpWrite::new(proto::H264_PT.into(), out_seq.into(), out_ts, now, p.payload.clone()).marker(p.header.marker).nackable(true));
+            tx.write_rtp(RtpWrite::new(proto::H264_PT.into(), seq.into(), out_ts, now, p.payload.clone()).marker(p.header.marker).nackable(true));
             touched.push(d);
         }
     }
@@ -337,7 +347,7 @@ async fn channel_task(name: String, mut inbox: mpsc::Receiver<ChanMsg>, me: mpsc
                             Ok(a) => a,
                             Err(e) => { let _ = reply.send(Err(format!("bad offer: {e}"))); continue; }
                         };
-                        let s = Session { id: next_id, ufrag, name: member, token, created: now, kick: Some(kick), why: "connection lost", muted: false, out: sig, rtc, addr: None, slots: vec![], v_rx: None, v_tx: None, v_tx_init: false, next: now, last_rx: now, dead: false };
+                        let s = Session { id: next_id, ufrag, name: member, token, created: now, kick: Some(kick), why: "connection lost", muted: false, out: sig, rtc, addr: None, slots: vec![], v_rx: None, v_tx: None, v_tx_init: false, v_seq_base: None, next: now, last_rx: now, dead: false };
                         next_id += 1;
                         let _ = reply.send(Ok(answer.to_sdp_string()));
                         sessions.push(s);
@@ -682,4 +692,19 @@ pub async fn start(cfg: Config, cfg_path: Option<PathBuf>) -> std::io::Result<Se
     });
     info!("sfu udp {udp_addr} advertise {adv} ws http://{http_addr}/ws");
     Ok(Server { udp_addr, http_addr, serve, shared: sh })
+}
+
+#[cfg(test)]
+mod seq_tests {
+    #[test]
+    fn late_subscriber_starts_in_the_first_rollover() {
+        let mut base = None;
+        let late = 4 * 65536 + 123;
+        assert_eq!(super::subscriber_seq(&mut base, late), Some(1000));
+        assert_eq!(super::subscriber_seq(&mut base, late + 1), Some(1001));
+        assert_eq!(super::subscriber_seq(&mut base, late - 5), Some(995), "reordered packet");
+        assert_eq!(super::subscriber_seq(&mut base, late - 2000), None, "older than the stream");
+        let mut fresh = None;
+        assert_eq!(super::subscriber_seq(&mut fresh, 7), Some(7));
+    }
 }
