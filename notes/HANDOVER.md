@@ -1,6 +1,6 @@
 # Handover: screen share and voice app in Rust
 
-Written 2026-12-25. Read this first in a new session, then `notes/step-*.md` for details of each step. The approved plan is at `/Users/amitash/.claude/plans/build-a-screen-share-abundant-sky-of-763d9804-a168-46df-a22e-27b5527f3e59.md` (status v3.4, with a result line under each finished step). The project folder is `/Users/amitash/screen_share`. It is not a git repository and has no remote.
+Written 2026-12-25. Read this first in a new session, then `notes/step-*.md` for details of each step. The approved plan is at `/Users/amitash/.claude/plans/build-a-screen-share-abundant-sky-of-763d9804-a168-46df-a22e-27b5527f3e59.md` (status v3.4, with a result line under each finished step). The project folder on the Mac is `/Users/amitash/screen_share`. The repository is github.com/amitash-217/screenshare, branch `master`. The plan file is only on the Mac, not in the repository.
 
 ## 1. What the user wants
 A native, low-latency screen share and voice application in Rust for macOS and Windows.
@@ -14,7 +14,7 @@ A native, low-latency screen share and voice application in Rust for macOS and W
 
 ## 2. Working rules from the user
 - Check in after each step; do not start the next step without approval. The user's last approvals: steps 1a, 1b, 2, 2b, 3 (split into 3a to 3d), and "build the app and device adapter first, then pause" for 3d.
-- **Windows is deferred** ("windows later"): the Windows CI run, the Media Foundation encoder and Windows capture are not done. CI is written (`.github/workflows/ci.yml`) but never ran, because there is no remote and no Windows machine.
+- **Windows (step 5) is in progress.** The user skipped the VPS, WireGuard and internet runs of step 4d for now and started step 5. CI runs on Windows and Ubuntu; macOS jobs are removed at the user's request.
 - Global instructions (`~/.claude/CLAUDE.md`): use the `mcp__sharp-search__*` tools for web search, not the built-in search. If the sharp-search container is not running, run `open -a Kiri`, check `docker ps`, retry.
 - Caveman mode (terse chat replies) and ponytail mode (smallest change, end replies with what was skipped) were active. Files and questions to the user are in plain English.
 - The user's email is private: never send it to an outside service.
@@ -22,6 +22,7 @@ A native, low-latency screen share and voice application in Rust for macOS and W
 - Only stop processes you started, by PID.
 
 ## 3. Environment and build notes
+- On a Windows PC (not tried yet): the CI uses the MSVC toolchain, so expect to need Rust (`x86_64-pc-windows-msvc`), Visual Studio Build Tools with C++, and CMake. The echo canceller also needs `meson` and `ninja`, and does not build there (see `notes/step-5a.md`). `cargo test -p client` and `cargo run -p winvideo --bin winenc -- --out win.h264` are what passes in CI. The paths below are for the Mac.
 - macOS (Apple silicon), Rust 1.94.1. Because of that, `eframe` is pinned to 0.35 (0.36 and later need rustc 1.95).
 - `.cargo/config.toml` sets `LIBOPUS_NO_PKG=1` and `CMAKE_POLICY_VERSION_MINIMUM=3.5` (needed to build libopus from source).
 - The echo canceller (`webrtc-audio-processing`, bundled) and therefore the **app** need `meson` and `ninja`. They live in a virtualenv at `/private/tmp/claude-501/s/022136612416/scratchpad/buildtools/bin` (scratch space, may be cleared; recreate with `python3 -m venv` and `pip install meson ninja`). Use: `export PATH=<that dir>:$PATH` before `cargo build -p app` or any `--features aec` command.
@@ -31,20 +32,21 @@ A native, low-latency screen share and voice application in Rust for macOS and W
 
 ## 4. Repository map
 ```
-Cargo.toml               workspace: proto, sfu, client, app
+Cargo.toml               workspace: proto, sfu, client, app, winvideo
 crates/proto             signaling messages (JSON over WebSocket), codec config shared by client and SFU
 crates/sfu               library (src/lib.rs) + binary (src/main.rs); config.rs, limits.rs; tests/access.rs
 crates/client            library: audio/, video/, session.rs; bins callcli, vtenc, h264check; tests/audio_call.rs, tests/echo.rs
-crates/app               egui app, binary `screenshare` (src/main.rs)
+crates/app               egui app, binary `screenshare` (src/main.rs, src/share.rs)
+crates/winvideo          Windows video: Media Foundation H.264 encoder, bin winenc
 scripts/                 call-test.sh, video-test.sh, test-sfu.toml (test tokens)
 deploy/sfu.example.toml  example server config
 spikes/                  str0m-loopback (step 1a probe), apm-probe (echo canceller probe); own workspaces
-notes/                   step-1a-str0m.md, step-1b.md, step-2.md, step-2b.md, step-3a.md to step-3d.md, step-4a.md, step-4b.md, this file
-.github/workflows/ci.yml client build/test (macOS, Windows), sfu+call test (Ubuntu), echo-canceller + app build (macOS, Windows)
+notes/                   step-*.md for each step (latest: step-5a.md), this file
+.github/workflows/ci.yml Windows and Ubuntu jobs: client build/test, encoder check, call test, echo canceller + app build (Windows, fails, continue-on-error)
 v3/ and root *.md        reports from the earlier plan review (finished, no action needed)
 ```
 
-## 5. What is done (all on macOS; nothing run on Windows)
+## 5. What is done (steps 1 to 4 on macOS; Windows results are in `notes/step-5a.md`)
 **Step 1a** (str0m check): pass as-is. One publisher's RTP is forwarded to subscribers byte-identical; custom ICE ufrag with ICE-lite works; PLI flows subscriber to SFU to publisher. Rule: call `poll_output` until `Timeout` after every `handle_input`.
 
 **Step 1b** (audio through the SFU): 2-client and 4-member calls pass; fifth client refused ("channel full"). SFU about 11 MB resident with 4 members.
@@ -68,23 +70,26 @@ Steps 1a to 3d and 4a, 4b are done on macOS (see `notes/step-*.md`; each has a r
 - **3d on real hardware (2026-12-25):** echo cancellation works with speech (delay 48 to 60 ms, about 20 dB of echo removed, 0 glitches). Details and the remaining weak spot (the delay estimate jumps now and then and resets ERLE for a few seconds) are in `notes/step-3d.md`. Run the app with `SCREENSHARE_AEC_LOG=1` for a one-line-a-second log. `callcli` has `--noise` and `--wav FILE` for far-end signals; never judge echo cancellation with `--tone` (a sine confuses the delay estimator).
 - **4a/4b:** screen capture to H.264, session video send and receive, VideoToolbox decoder, share takeover, held-back keyframe request in the SFU. `screencli --share` and `screencli` are the two-process test clients. The app has the share button and viewer (4c).
 
-**Next actions, in order:**
-1. **Step 4c is done** (`notes/step-4c.md`): share button and viewer in the app.
-2. **Step 4d:** the local part is done (`notes/step-4d-local.md`: tests `video_latency`, `audio_latency`, `sharecap` delivery timing). Left: the same measurements over WireGuard (server 10.0.2.1) and the internet, VPS capacity, and a moving full-bitrate screen. The VPS needs the SFU installed first.
-3. Windows (step 5) and packaging (step 6) stay as listed below.
-4. Before any test: no process of mine should be running. Check with `pgrep -fl "release/"`, stop only what you started, by PID.
+**Step 5 so far** (`notes/step-5a.md`): on Windows CI the `client` crate builds and its tests pass, and the Media Foundation software encoder passes `h264check`. The echo canceller does not build with MSVC (the upstream `build.rs` passes GCC flags), so **the app does not build on Windows**. Nothing has run on a real Windows PC.
 
-## 7. Remaining plan steps (not started)
-- **Step 4d:** see section 6 (capture, decode, the late-join fix and the UI are done; measurements are left).
-- **Step 5:** Windows: Media Foundation H.264 encoder and its conformance check (`h264check`), Windows Graphics Capture, Windows build and CI run, Mac to Windows call.
+**Next actions, in order:**
+1. **Ask the user how to do echo cancellation on Windows.** Options: (a) build the Windows app without it first and tell users to wear headphones (recommended; make the `aec` feature macOS-only in `crates/app/Cargo.toml`); (b) another canceller (the one built into Windows, or a pure-Rust port; neither checked); (c) patch `webrtc-audio-processing-sys` for MSVC (effort unknown).
+2. Rest of step 5: Media Foundation decoder, Windows Graphics Capture, app wiring, Mac to Windows call, then the hardware encoder (asynchronous MFT). Type-check `winvideo` from the Mac with `cargo check -p winvideo --all-targets --target x86_64-pc-windows-msvc`.
+3. Left from step 4d: the measurements over WireGuard (server 10.0.2.1) and the internet, VPS capacity, and a moving full-bitrate screen. The VPS needs the SFU installed first.
+4. Step 6 (packaging) stays as listed below.
+5. Before any test: no process of mine should be running. Check with `pgrep -fl "release/"`, stop only what you started, by PID.
+
+## 7. Remaining plan steps
+- **Step 4d:** local part done (`notes/step-4d-local.md`); remote measurements left.
+- **Step 5:** in progress, see section 6.
 - **Step 6:** reconnect after drops, packaging (macOS `.app`, signed and notarized; Windows installer), keychain for the token, app icon. Reverse proxy and WireGuard deployment notes in `deploy/`.
 
 ## 8. Known gaps and risks (all recorded in the step notes)
-- Nothing audio-related has passed on real hardware yet; the echo test results are from a simulated room.
-- Latency has never been measured end to end. Estimates: voice playout delay at least 60 to 80 ms plus device buffers; the jitter buffer grew to 60 to 160 ms under harsh simulated loss.
+- Echo cancellation passed on the Mac with speech (`notes/step-3d.md`); double talk, headphones, Bluetooth and drift are not tested.
+- Latency is measured only locally (`notes/step-4d-local.md`), not over a network or glass to glass.
 - The app's idle memory is about 126 MB (the SFU is about 11 MB, the CLI client about 9 MB). The memory target is unset; the window system and OpenGL probably dominate but it was not broken down.
 - SFU: queue overflow drops the newest packet, not the oldest as the plan says; handshake packets share that queue. Per-IP limits use the TCP peer address unless `trust_forwarded_for` is set behind a proxy. ICE credentials travel over the WebSocket, so use `wss://` through the proxy on any untrusted network. Tokens are plain text in the server config and, for the app, in `~/Library/Application Support/screenshare/settings.json` (mode 0600).
 - No reconnect; no rate limit on control messages (mute toggling is broadcast each time).
 - One unexplained early failure (about 3 s into the voice test) was seen once and not reproduced in 8 later runs.
 - The `callcli` test client has its own copy of session code (it predates `client::session`); video receive and decode in a process are only verified by dumping to a file and decoding with `ffmpeg`.
-- Windows: none of the code has been compiled or run there.
+- Windows: tested only on CI runners; see `notes/step-5a.md`.
