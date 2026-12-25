@@ -18,8 +18,8 @@ fn main() {
     for fr in &frames { f.write_all(&fr.data).expect("write"); }
     let keys = frames.iter().filter(|f| f.keyframe).count();
     println!("frames={} keyframes={keys} -> {out}", frames.len());
-    // 90 frames with a 60 frame interval plus one forced: at least 3 keyframes.
-    assert!(frames.len() == 90 && keys >= 3, "expected 90 frames and at least 3 keyframes");
+    // The forced IDR at frame 45 restarts the 60 frame interval, so the keyframes are exactly frames 0 and 45.
+    assert!(frames.len() == 90 && keys == 2 && frames[45].keyframe, "expected 90 frames with keyframes at 0 and 45");
 }
 
 #[cfg(not(windows))]
