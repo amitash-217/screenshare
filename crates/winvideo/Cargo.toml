@@ -1,0 +1,9 @@
+[package]
+name = "winvideo"
+version = "0.1.0"
+edition = "2021"
+
+# Windows video (Media Foundation). Kept apart from `client` so it can be type-checked from macOS:
+# `cargo check -p winvideo --all-targets --target x86_64-pc-windows-msvc` (no C build dependencies).
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant"] }

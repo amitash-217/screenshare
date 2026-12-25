@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/proto", "crates/sfu", "crates/client", "crates/app"]
+members = ["crates/proto", "crates/sfu", "crates/client", "crates/app", "crates/winvideo"]
 
 [workspace.dependencies]
 str0m = { version = "0.26", default-features = false }

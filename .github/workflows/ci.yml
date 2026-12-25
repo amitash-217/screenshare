@@ -18,6 +18,11 @@ jobs:
         run: cargo build --release -p client
       - name: Tests
         run: cargo test -p proto -p client
+      - name: Media Foundation H.264 encoder and conformance check
+        if: runner.os == 'Windows'
+        run: |
+          cargo run --release -p winvideo --bin winenc -- --out win.h264
+          cargo run --release -p client --bin h264check -- win.h264
 
   sfu-and-call:
     name: sfu and call test (ubuntu)
