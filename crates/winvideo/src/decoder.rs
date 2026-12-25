@@ -94,7 +94,7 @@ impl Decoder {
 
     /// Decode one access unit and return the pictures that are ready.
     pub fn decode(&mut self, data: &[u8], pts_ms: i64) -> Result<Vec<Picture>> {
-        let data = &[data, &DELIMITER].concat()[..];
+        let data = &[&crate::sps::without_reordering(data)[..], &DELIMITER].concat()[..];
         unsafe {
             let buffer = MFCreateMemoryBuffer(data.len() as u32)?;
             let mut p = std::ptr::null_mut();
