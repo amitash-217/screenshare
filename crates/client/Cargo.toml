@@ -10,7 +10,7 @@ tokio = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 futures-util = { workspace = true }
-tokio-tungstenite = "0.26"
+tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
 opus = "0.3"
 audiopus_sys = { version = "0.2", features = ["static"] }
 # Echo cancellation (WebRTC AEC3). Off by default: the bundled build needs meson and ninja.
