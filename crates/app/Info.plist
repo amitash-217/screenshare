@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>in.horizonapps.screenshare</string>
+    <key>NSCameraUsageDescription</key>
+    <string>The camera reads the QR code that sets up your connection.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>The microphone sends your voice to the channel you join.</string>
+</dict>
+</plist>

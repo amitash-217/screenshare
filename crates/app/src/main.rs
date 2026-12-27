@@ -1,6 +1,7 @@
 //! Screen share app: connect, join a channel, talk, share the screen, watch the share.
 // No console window behind the app on Windows. Debug builds keep it for log output.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod scan;
 mod share;
 mod theme;
 mod view;
@@ -78,6 +79,14 @@ struct App {
     call: Option<Call>,
     error: Option<String>,
     show_token: bool,
+    /// A connection is saved: the join screen shows only what is needed to get back in.
+    saved: bool,
+    /// The saved screen is expanded to every setting.
+    advanced: bool,
+    /// The webcam, while it is looking for a QR code.
+    scanner: Option<scan::Scanner>,
+    /// The last settings came from a QR code and have not been used yet.
+    scanned: bool,
     notice: Option<String>,
     view: view::ViewState,
 }
@@ -94,7 +103,9 @@ impl App {
             let now = device::list_devices();
             *out.lock().unwrap() = now;
         });
-        Self { rt, settings: load_settings(), devs, found, call: None, error: None, show_token: false, notice: None, view: Default::default() }
+        let settings = load_settings();
+        let saved = !settings.server.is_empty() && !settings.channel.is_empty() && !settings.token.is_empty();
+        Self { rt, settings, devs, found, call: None, error: None, show_token: false, saved, advanced: false, scanner: None, scanned: false, notice: None, view: Default::default() }
     }
 
     fn join(&mut self, ctx: &egui::Context) {
@@ -111,6 +122,9 @@ impl App {
             return;
         };
         save_settings(&s);
+        self.saved = true;
+        self.advanced = false;
+        self.scanned = false;
         let (cap_tx, cap_rx) = sync_channel(8);
         let (play_tx, play_rx) = sync_channel(4);
         let aec = if s.echo_cancellation { Aec::new().map(std::sync::Arc::new) } else { None };
@@ -171,8 +185,8 @@ impl eframe::App for App {
 
 fn main() -> eframe::Result {
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1040.0, 680.0]).with_min_inner_size([720.0, 600.0]).with_title("Screen Share"),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1040.0, 680.0]).with_min_inner_size([720.0, 600.0]).with_title(""),
         ..Default::default()
     };
-    eframe::run_native("Screen Share", opts, Box::new(|cc| { theme::apply(&cc.egui_ctx); Ok(Box::new(App::new())) }))
+    eframe::run_native("screenshare", opts, Box::new(|cc| { theme::apply(&cc.egui_ctx); Ok(Box::new(App::new())) }))
 }

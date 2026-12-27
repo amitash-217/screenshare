@@ -1,17 +1,25 @@
-//! One black theme for macOS and Windows: the shared screen is the content and everything else floats on it.
+//! One sage theme for macOS and Windows: the shared screen is the content and everything else floats on it.
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle};
 
-pub const STAGE: Color32 = Color32::BLACK;
-pub const PANEL: Color32 = Color32::from_rgb(20, 20, 20);
-pub const RAISED: Color32 = Color32::from_rgb(34, 34, 34);
-pub const HOVER: Color32 = Color32::from_rgb(52, 52, 52);
-pub const LINE: Color32 = Color32::from_rgb(64, 64, 64);
-pub const TEXT: Color32 = Color32::WHITE;
-pub const MUTED_TEXT: Color32 = Color32::from_rgb(176, 176, 176);
-pub const WARN: Color32 = Color32::from_rgb(255, 196, 92);
-/// The one colour: leaving, a muted microphone, and errors.
-pub const RED: Color32 = Color32::from_rgb(229, 72, 77);
-pub const DANGER: Color32 = Color32::from_rgb(255, 128, 132);
+// The palette is #040303, #3a4e48, #6a7b76, #8b9d83 and #beb0a7; the rest are tints of those.
+pub const STAGE: Color32 = Color32::from_rgb(58, 78, 72);
+/// Text and glyphs on the light controls.
+pub const INK: Color32 = Color32::from_rgb(4, 3, 3);
+pub const PANEL: Color32 = Color32::from_rgb(31, 41, 38);
+pub const RAISED: Color32 = Color32::from_rgb(44, 59, 54);
+pub const HOVER: Color32 = Color32::from_rgb(82, 101, 95);
+pub const LINE: Color32 = Color32::from_rgb(106, 123, 118);
+pub const SAGE: Color32 = Color32::from_rgb(139, 157, 131);
+/// Buttons: round call controls and Join.
+pub const CONTROL: Color32 = Color32::from_rgb(190, 176, 167);
+pub const TEXT: Color32 = Color32::from_rgb(244, 241, 238);
+pub const MUTED_TEXT: Color32 = Color32::from_rgb(214, 205, 198);
+pub const WARN: Color32 = Color32::from_rgb(255, 204, 120);
+/// Alerts keep their red, so leaving, a muted microphone and errors stand out from the palette.
+pub const RED: Color32 = Color32::from_rgb(196, 52, 58);
+/// Red glyphs on a light control.
+pub const RED_INK: Color32 = Color32::from_rgb(142, 20, 28);
+pub const DANGER: Color32 = Color32::from_rgb(255, 178, 180);
 
 /// The platform's own interface font; egui's built-in one stays as the fallback for missing glyphs.
 fn system_font() -> Option<Vec<u8>> {
@@ -74,7 +82,12 @@ pub fn apply(ctx: &egui::Context) {
     });
 }
 
-/// The main action: white with black text.
+/// A see-through tint of the theme, for what floats over a picture.
+pub fn shade(alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(INK.r(), INK.g(), INK.b(), alpha)
+}
+
+/// The main action.
 pub fn primary(text: &str) -> egui::Button<'_> {
-    egui::Button::new(egui::RichText::new(text).color(Color32::BLACK)).fill(Color32::WHITE)
+    egui::Button::new(egui::RichText::new(text).color(INK)).fill(CONTROL)
 }

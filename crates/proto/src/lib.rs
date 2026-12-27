@@ -21,6 +21,14 @@ pub fn media_config(cfg: str0m::RtcConfig) -> str0m::RtcConfig {
     cfg
 }
 
+/// What a QR code carries to set up a client. The token is a secret, so there is no `Debug`.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct JoinCode {
+    pub server: String,
+    pub channel: String,
+    pub token: String,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMsg {

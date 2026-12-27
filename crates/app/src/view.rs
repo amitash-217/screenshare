@@ -7,7 +7,8 @@ use client::session::{Cmd, State};
 use eframe::egui::{self, Align2, Color32, CornerRadius, RichText, Stroke, ViewportCommand};
 use egui_phosphor::regular as icon;
 
-use crate::theme::{self, DANGER, MUTED_TEXT, PANEL, RED, STAGE, TEXT, WARN};
+use crate::scan::Scanner;
+use crate::theme::{self, CONTROL, DANGER, INK, LINE, MUTED_TEXT, PANEL, RED, RED_INK, SAGE, STAGE, TEXT, WARN};
 use crate::{save_settings, App};
 
 const DEFAULT_DEVICE: &str = "System default";
@@ -65,11 +66,11 @@ fn field_label(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).small().color(MUTED_TEXT));
 }
 
-/// A round control. White with a black glyph; `ink` colours the glyph, `fill` the circle; `on` inverts it while its
+/// A round control. Light with a dark glyph; `ink` colours the glyph, `fill` the circle; `on` inverts it while its
 /// panel is open. `name` is its tooltip and what a screen reader says.
 #[allow(clippy::too_many_arguments)]
 fn round_button(ui: &mut egui::Ui, glyph: &str, name: &str, fill: Option<Color32>, ink: Option<Color32>, on: bool, enabled: bool, size: f32) -> bool {
-    let (mut back, mut fore) = (fill.unwrap_or(Color32::WHITE), ink.unwrap_or(if fill.is_some() { Color32::WHITE } else { Color32::BLACK }));
+    let (mut back, mut fore) = (fill.unwrap_or(CONTROL), ink.unwrap_or(if fill.is_some() { TEXT } else { INK }));
     if on { (back, fore) = (PANEL, TEXT); }
     let mut button = egui::Button::new(RichText::new(glyph).size(if size < ROUND { 18.0 } else { 22.0 }).color(fore))
         .min_size(egui::Vec2::splat(size)).corner_radius(CornerRadius::same((size / 2.0) as u8)).fill(back);
@@ -82,9 +83,9 @@ fn round_button(ui: &mut egui::Ui, glyph: &str, name: &str, fill: Option<Color32
 
 /// Mute, share and full screen: the same buttons in the rail and over the full-screen picture.
 fn call_buttons(ui: &mut egui::Ui, st: &State, can_full: bool, full_screen: bool, act: &mut Actions) {
-    act.mute |= if st.muted { round_button(ui, icon::MICROPHONE_SLASH, "Microphone is off (M). Unmute", None, Some(RED), false, true, ROUND) }
+    act.mute |= if st.muted { round_button(ui, icon::MICROPHONE_SLASH, "Microphone is off (M). Unmute", None, Some(RED_INK), false, true, ROUND) }
         else { round_button(ui, icon::MICROPHONE, "Microphone is on (M). Mute", None, None, false, true, ROUND) };
-    act.share |= if st.sharing { round_button(ui, icon::STOP, "Stop sharing", None, Some(RED), false, st.connected, ROUND) }
+    act.share |= if st.sharing { round_button(ui, icon::STOP, "Stop sharing", None, Some(RED_INK), false, st.connected, ROUND) }
         else { round_button(ui, icon::MONITOR_ARROW_UP, "Share screen", None, None, false, st.connected, ROUND) };
     if can_full || full_screen {
         let (glyph, name) = if full_screen { (icon::CORNERS_IN, "Exit full screen (Esc)") } else { (icon::CORNERS_OUT, "Full screen (F or double-click)") };
@@ -96,16 +97,36 @@ fn leave_button(ui: &mut egui::Ui) -> bool {
     round_button(ui, icon::PHONE_DISCONNECT, "Leave the channel", Some(RED), None, false, true, ROUND)
 }
 
-/// A soft black gradient under the floating names and buttons, so they read over any picture.
+/// A soft dark gradient under the floating names and buttons, so they read over any picture.
 fn scrim(ui: &egui::Ui, rect: egui::Rect, opacity: f32) {
     let mut mesh = egui::Mesh::default();
-    let dark = Color32::from_black_alpha((220.0 * opacity) as u8);
+    let dark = theme::shade((220.0 * opacity) as u8);
     let top = rect.bottom() - 240.0;
     for (pos, c) in [(egui::pos2(rect.left(), top), Color32::TRANSPARENT), (egui::pos2(rect.right(), top), Color32::TRANSPARENT),
                      (rect.right_bottom(), dark), (rect.left_bottom(), dark)] { mesh.colored_vertex(pos, c); }
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(0, 2, 3);
     ui.painter().add(egui::Shape::mesh(mesh));
+}
+
+/// Behind every screen with no picture: flat palette shapes. A sun, sound rings for voice, two overlapping
+/// discs, and four dots for the four members.
+fn backdrop(painter: &egui::Painter, rect: egui::Rect) {
+    let painter = painter.with_clip_rect(rect);
+    let at = |x: f32, y: f32| rect.min + rect.size() * egui::vec2(x, y);
+    // Sized by the window's height, so the shapes stay out of the centre column in a wide window.
+    let u = rect.height();
+    painter.rect_filled(rect, CornerRadius::ZERO, STAGE);
+    painter.circle_filled(at(0.03, 0.02), u * 0.28, CONTROL);
+    painter.circle_stroke(at(0.03, 0.02), u * 0.36, Stroke::new(3.0, SAGE));
+    for i in 1..=4 {
+        painter.circle_stroke(at(0.0, 1.0), u * 0.09 * i as f32, Stroke::new(12.0, SAGE.gamma_multiply(1.0 - 0.2 * i as f32)));
+    }
+    painter.circle_filled(at(0.97, 0.94), u * 0.30, SAGE);
+    painter.circle_filled(at(0.97, 0.94) + egui::vec2(-u * 0.22, -u * 0.20), u * 0.11, LINE);
+    for (i, colour) in [INK, LINE, SAGE, CONTROL].into_iter().enumerate() {
+        painter.circle(at(0.83, 0.14) + egui::vec2(i as f32 * 28.0, 0.0), 20.0, colour, Stroke::new(4.0, STAGE));
+    }
 }
 
 fn float(ctx: &egui::Context, id: &str, anchor: Align2, offset: [f32; 2], opacity: f32, add: impl FnOnce(&mut egui::Ui)) {
@@ -146,28 +167,93 @@ impl App {
         let ctx = root.ctx().clone();
         if std::mem::take(&mut self.view).full_screen { ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false)); }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(STAGE)).show(root, |ui| {
+            backdrop(ui.painter(), ui.max_rect());
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 const WIDTH: f32 = 360.0;
-                ui.add_space((ui.available_height() - 648.0).max(16.0));
-                ui.horizontal(|ui| {
-                    ui.add_space(48.0);
+                // Centred by the form's height in the last frame; a window too small for it scrolls instead.
+                let id = egui::Id::new(("join-height", self.saved && !self.advanced, self.scanner.is_some()));
+                let height = ui.data(|d| d.get_temp::<f32>(id));
+                ui.add_space(((ui.available_height() - height.unwrap_or(0.0)) / 2.0).max(16.0));
+                let side = ((ui.available_width() - WIDTH) / 2.0).max(0.0);
+                let form = ui.horizontal(|ui| {
+                    ui.add_space(side);
                     ui.vertical(|ui| {
                         ui.set_width(WIDTH);
-                        self.join_form(ui, &ctx, WIDTH);
+                        if self.scanner.is_some() { self.scan_view(ui, WIDTH); }
+                        else if self.saved && !self.advanced { self.saved_form(ui, &ctx, WIDTH); }
+                        else { self.join_form(ui, &ctx, WIDTH); }
                     });
-                });
+                }).response.rect.height();
+                if height != Some(form) {
+                    ui.data_mut(|d| d.insert_temp(id, form));
+                    ui.ctx().request_repaint();
+                }
                 ui.add_space(16.0);
             });
         });
         ctx.request_repaint_after(Duration::from_secs(1));
     }
 
+    /// Channel, devices and Join; everything else is behind "Advanced settings".
+    fn saved_form(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, width: f32) {
+        round_widgets(ui, 18);
+        field_label(ui, "Channel");
+        ui.label(RichText::new(&self.settings.channel).heading().color(TEXT));
+        field_label(ui, "Microphone");
+        device_combo(ui, "join-mic", &mut self.settings.input, &self.devs.inputs, width);
+        field_label(ui, "Speaker");
+        device_combo(ui, "join-speaker", &mut self.settings.output, &self.devs.outputs, width);
+        ui.add_space(12.0);
+        if let Some(e) = &self.error { ui.colored_label(DANGER, e); }
+        let join = ui.add_sized([width, 40.0], theme::primary("Join")).clicked();
+        // Enter on a focused widget belongs to that widget, so only join by Enter when nothing has focus.
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter)) && ui.memory(|m| m.focused().is_none());
+        ui.vertical_centered(|ui| if ui.link("Advanced settings").clicked() { self.advanced = true; });
+        if join || enter { self.join(ctx); }
+    }
+
+    /// The camera picture while looking for a QR code. A code fills the form; nothing is joined or saved until Join.
+    fn scan_view(&mut self, ui: &mut egui::Ui, width: f32) {
+        round_widgets(ui, 18);
+        let Some(scanner) = &mut self.scanner else { return };
+        let (picture, code, message) = {
+            let mut seen = scanner.seen.lock().unwrap();
+            (seen.picture.take(), seen.code.take(), seen.message.clone())
+        };
+        if let Some(code) = code {
+            (self.settings.server, self.settings.channel, self.settings.token) = (code.server, code.channel, code.token);
+            (self.saved, self.scanned, self.error, self.scanner) = (false, true, None, None);
+            ui.ctx().request_repaint();
+            return;
+        }
+        if let Some(p) = picture {
+            match &mut scanner.preview {
+                Some(t) => t.set(p, egui::TextureOptions::LINEAR),
+                None => scanner.preview = Some(ui.ctx().load_texture("camera", p, egui::TextureOptions::LINEAR)),
+            }
+        }
+        ui.label(RichText::new("Hold the QR code up to the camera").color(MUTED_TEXT));
+        match &scanner.preview {
+            Some(t) => { ui.add(egui::Image::new(t).max_width(width).corner_radius(CornerRadius::same(16))); }
+            None => if message.is_none() { ui.label(RichText::new("Starting the camera…").color(MUTED_TEXT)); },
+        }
+        if let Some(m) = message { ui.colored_label(DANGER, m); }
+        ui.add_space(8.0);
+        if ui.add_sized([width, 40.0], egui::Button::new("Cancel")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.scanner = None;
+        }
+    }
+
     fn join_form(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, width: f32) {
         // Pills, to match the round call controls.
         round_widgets(ui, 18);
-        ui.label(RichText::new("Screen Share").size(40.0).color(TEXT));
         ui.label(RichText::new("Private voice and screen share, up to 4 people").color(MUTED_TEXT));
         ui.add_space(8.0);
+        ui.add_space(8.0);
+        if ui.add_sized([width, 40.0], egui::Button::new(format!("{}  Scan QR code", icon::QR_CODE))).clicked() {
+            self.scanner = Some(Scanner::start(ctx));
+        }
+        if self.scanned { ui.label(RichText::new("Settings read from the QR code. Check the server address, then Join.").color(WARN)); }
         let text = |v| egui::TextEdit::singleline(v).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(16, 8));
         field_label(ui, "Server address");
         ui.add(text(&mut self.settings.server).hint_text("ws://192.168.1.10:8080/ws"));
@@ -191,6 +277,9 @@ impl App {
         let join = ui.add_enabled_ui(ready, |ui| ui.add_sized([width, 40.0], theme::primary("Join"))).inner.clicked();
         let enter = ready && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if join || enter { self.join(ctx); }
+        if self.saved && ready {
+            ui.vertical_centered(|ui| if ui.link("Hide advanced settings").clicked() { self.advanced = false; });
+        }
         ui.add_space(4.0);
         ui.label(RichText::new("You join muted. The token is saved in this computer's settings file.").small().color(MUTED_TEXT));
     }
@@ -259,7 +348,10 @@ impl App {
                         if r.double_clicked() && can_full { act.full_screen = true; }
                         r
                     }
-                    None => ui.interact(ui.max_rect(), egui::Id::new("background"), egui::Sense::click()),
+                    None => {
+                        backdrop(ui.painter(), ui.max_rect());
+                        ui.interact(ui.max_rect(), egui::Id::new("background"), egui::Sense::click())
+                    }
                 };
                 // Clicking outside a panel closes it.
                 if background.clicked() { self.view.close_panels(); }
@@ -283,11 +375,11 @@ impl App {
                 let channel = self.settings.channel.clone();
                 float(&ctx, "channel", Align2::LEFT_TOP, [24.0, 16.0], opacity, |ui| {
                     let state = if st.waiting_admission { "waiting" } else if st.connected { "connected" } else if st.reconnecting.is_some() { "reconnecting" } else { "connecting" };
-                    egui::Frame::new().fill(Color32::from_black_alpha(160)).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::symmetric(12, 4))
+                    egui::Frame::new().fill(theme::shade(160)).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::symmetric(12, 4))
                         .show(ui, |ui| ui.label(RichText::new(format!("{channel}, {state}")).color(TEXT)));
                 });
                 float(&ctx, "people", Align2::LEFT_BOTTOM, [24.0, -24.0], opacity, |ui| {
-                    egui::Frame::new().fill(Color32::from_black_alpha(170)).corner_radius(CornerRadius::same(16)).inner_margin(12).show(ui, |ui| {
+                    egui::Frame::new().fill(theme::shade(170)).corner_radius(CornerRadius::same(16)).inner_margin(12).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     if tex.is_some() {
                         let title = if st.sharing { "You are sharing".to_string() } else { format!("{sharer}'s screen") };
@@ -305,7 +397,7 @@ impl App {
                 });
                 float(&ctx, "rail", Align2::RIGHT_BOTTOM, [-24.0, -24.0], opacity, |ui| {
                     ui.spacing_mut().item_spacing.y = 12.0;
-                    egui::Frame::new().fill(Color32::from_black_alpha(140)).corner_radius(CornerRadius::same(36)).inner_margin(8).show(ui, |ui| {
+                    egui::Frame::new().fill(theme::shade(140)).corner_radius(CornerRadius::same(36)).inner_margin(8).show(ui, |ui| {
                     ui.vertical_centered(|ui| {
                         ui.set_width(ROUND);
                         // Until the admin lets us in there is nothing to do but leave.
@@ -430,7 +522,7 @@ fn waiting_row(ui: &mut egui::Ui, name: &str, act: &mut Actions) {
 /// Only the picture. The controls come up while the pointer is near the bottom centre; an idle pointer is hidden.
 fn full_screen(root: &mut egui::Ui, st: &State, tex: Option<&egui::TextureHandle>, problem: Option<String>, act: &mut Actions) {
     let ctx = root.ctx().clone();
-    egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(root, |ui| {
+    egui::CentralPanel::default().frame(egui::Frame::new().fill(STAGE)).show(root, |ui| {
         if let Some(t) = tex { if picture(ui, t).double_clicked() { act.full_screen = true; } }
     });
     // A frozen picture or silence must be explained even while the controls are hidden.
@@ -446,8 +538,8 @@ fn full_screen(root: &mut egui::Ui, st: &State, tex: Option<&egui::TextureHandle
     if opacity > 0.0 {
         egui::Area::new("full-screen-controls".into()).anchor(Align2::CENTER_BOTTOM, [0.0, -24.0]).show(&ctx, |ui| {
             ui.set_opacity(opacity);
-            egui::Frame::new().fill(Color32::from_black_alpha(190)).corner_radius(CornerRadius::same(38)).inner_margin(12)
-                .shadow(egui::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(140) })
+            egui::Frame::new().fill(theme::shade(190)).corner_radius(CornerRadius::same(38)).inner_margin(12)
+                .shadow(egui::Shadow { offset: [0, 6], blur: 24, spread: 0, color: theme::shade(140) })
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         call_buttons(ui, st, tex.is_some(), true, act);

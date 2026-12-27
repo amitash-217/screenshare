@@ -1,19 +1,19 @@
 ---
 name: Screen Share
-description: A pure black desktop call window where the shared screen is the content and everything else floats on it.
+description: A sage desktop call window where the shared screen is the content and everything else floats on it.
 colors:
-  stage: "#000000"
-  panel: "#141414"
-  raised: "#222222"
-  hover: "#343434"
-  line: "#404040"
-  text: "#ffffff"
-  muted-text: "#b0b0b0"
-  red: "#e5484d"
-  danger: "#ff8084"
-  warn: "#ffc45c"
-  control: "#ffffff"
-  control-ink: "#000000"
+  stage: "#3a4e48"
+  panel: "#1f2926"
+  raised: "#2c3b36"
+  hover: "#52655f"
+  line: "#6a7b76"
+  text: "#f4f1ee"
+  muted-text: "#d6cdc6"
+  red: "#c4343a"
+  danger: "#ffb2b4"
+  warn: "#ffcc78"
+  control: "#beb0a7"
+  control-ink: "#040303"
 typography:
   display:
     fontFamily: "SF Pro, Segoe UI, sans-serif"
@@ -97,39 +97,41 @@ components:
 
 **Creative North Star: "The Picture Owns the Window"**
 
-The shared screen is the content. It is contain-fitted to the whole window on pure black, and every control, name and warning floats on top of it. There is no sidebar, no toolbar and no permanent frame. When the pointer rests, the floating layer gets out of the way.
+The shared screen is the content. It is contain-fitted to the whole window on the stage colour, and every control, name and warning floats on top of it. There is no sidebar, no toolbar and no permanent frame. When the pointer rests, the floating layer gets out of the way.
 
-The chrome is quiet and high in contrast: solid white round buttons with black glyphs, translucent black trays, white text in the platform's own interface font, and one red. The product must not look like Discord, look flashy or neon, look like a corporate meeting tool, or look like a plain grey utility.
+The chrome is quiet and high in contrast: solid light round buttons with dark glyphs, translucent ink trays, white text in the platform's own interface font, and one red. The product must not look like Discord, look flashy or neon, look like a corporate meeting tool, or look like a plain grey utility.
 
 **Key Characteristics:**
-- Pure black stage, media edge to edge
+- The stage colour behind the media, edge to edge
 - Floating controls over a soft bottom scrim
-- White round glyph buttons, one red for leave and muted
+- Light round glyph buttons, one red for leave and muted
 - Platform system font at a single weight
 - State shown by shape and words as well as colour
 
 ## Colors
 
-A black and white system with neutral greys, one red, and an amber reserved for warnings.
+The palette is #040303, #3a4e48, #6a7b76, #8b9d83 and #beb0a7, with tints of it for fields and text. Controls are the warm light tone with near-black glyphs. Red (alerts) and amber (warnings) are the only colours from outside it.
 
 ### Primary
-- **Signal Red** (`red`): leaving the channel (filled circle), the muted microphone glyph and the stop-sharing glyph (red on white).
+- **Signal Red** (`red`): leaving the channel (filled circle), the muted microphone glyph and the stop-sharing glyph (a darker red on the light button).
 - **Readable Red** (`danger`): the lighter red for red text and small glyphs on dark surfaces: form errors, audio failures, muted members in the people list.
 
 ### Secondary
 - **Warning Amber** (`warn`): transient problems such as a lost connection or a share taken over, always as words.
 
 ### Neutral
-- **Stage Black** (`stage`): the window behind the picture and the whole join screen.
+- **Stage** (`stage`): the window behind the picture.
+- **Backdrop** (screens with no picture: join, waiting, nobody sharing): flat shapes in the palette on the stage colour: a disc and ring at the top left, sound rings at the bottom left, two discs at the bottom right, four overlapping dots for the four members at the top right. No gradients or glows. It never sits behind or around a shared picture.
 - **Panel** (`panel`): sheets, full-screen alert, and the fill of an open rail button.
 - **Raised** (`raised`): text fields, dropdowns and resting egui widgets.
 - **Hover** (`hover`): hovered, pressed and open widgets.
 - **Line** (`line`): hairlines, checkbox boxes and the selected row in a dropdown.
-- **White** (`text`, `control`): primary text, round buttons, the Join button, focus rings and the text cursor.
+- **Text** (`text`): primary text, focus rings and the text cursor.
+- **Control** (`control`): round buttons and the Join button.
 - **Muted Grey** (`muted-text`): field labels, hints, secondary copy and the hovered widget outline.
-- **Black Ink** (`control-ink`): text and glyphs on white.
+- **Ink** (`control-ink`): text and glyphs on the light controls.
 
-Translucent black sits between the picture and floating text: channel chip (alpha 160/255), people card (170), control rail (140), full-screen dock (190), bottom scrim (0 to 220 over 240px).
+Translucent ink sits between the picture and floating text: channel chip (alpha 160/255), people card (170), control rail (140), full-screen dock (190), bottom scrim (0 to 220 over 240px).
 
 ### Named Rules
 **The One Red Rule.** Red means leaving, microphone off, stopping a share, or an error. It is never decoration or branding.
@@ -144,7 +146,6 @@ Translucent black sits between the picture and floating text: channel chip (alph
 **Character:** native and unadorned. Hierarchy comes from size and from white against muted grey, not from weight.
 
 ### Hierarchy
-- **Display** (400, 40px): the app name on the join screen.
 - **Headline** (400, 22px): whose screen is showing, and centred empty states.
 - **Body** (400, 14px): text, fields, buttons and the people list.
 - **Label** (400, 12px): field labels, detail labels and footnotes, usually muted.
@@ -156,9 +157,9 @@ Icons are Phosphor Regular, 22px in large round buttons and 18px in small ones.
 
 The default window is 1040 by 680, with a minimum of 720 by 600.
 
-**Join screen:** one left-aligned 360px column inset 48px from the left, sitting low in the window (top space is the available height minus 648px, at least 16px). It scrolls vertically when it does not fit. The rest of the window stays black.
+**Join screen:** one 360px column centred both ways on the backdrop. It scrolls vertically when it does not fit. With a saved connection it holds the channel, microphone, speaker, Join and an "Advanced settings" link, which opens every setting (server, channel, token, devices, echo cancellation).
 
-**Call screen:** the picture is centred and as large as fits, letterboxed in black. Floating elements anchor to window edges:
+**Call screen:** the picture is centred and as large as fits, letterboxed in the stage colour. Floating elements anchor to window edges:
 - Channel and connection state: top left, 24px by 16px.
 - Sharer title and people: bottom left, 24px.
 - Vertical control rail: bottom right, 24px, with 12px between buttons.
@@ -171,7 +172,7 @@ The base item gap is 8px.
 
 ## Elevation & Depth
 
-Flat. Depth comes from tonal greys and translucent black over the picture, not from shadows. The single authored shadow belongs to the full-screen dock, which floats over an unknown picture with no scrim beneath it. egui's default popup shadows are not overridden and are not part of the system.
+Flat. Depth comes from tonal greys and translucent ink over the picture, not from shadows. The single authored shadow belongs to the full-screen dock, which floats over an unknown picture with no scrim beneath it. egui's default popup shadows are not overridden and are not part of the system.
 
 ### Shadow Vocabulary
 - **Dock lift** (`0 6px 24px rgba(0,0,0,0.55)`): the full-screen control dock only.
@@ -186,12 +187,12 @@ Round things float; fields are pills. Call controls are circles. The rail and do
 ## Components
 
 ### Buttons
-- **Round control:** a 52px white circle with a black 22px glyph. Audio devices and call details are 40px with an 18px glyph, because they are used rarely.
+- **Round control:** a 52px light circle with a dark 22px glyph. Audio devices and call details are 40px with an 18px glyph, because they are used rarely.
 - **Hover / Focus:** a 2px white ring 3px outside the circle. Every round button has a tooltip and the same screen reader name, including the keyboard shortcut where one exists.
-- **Alert state:** muted and stop-sharing keep the white circle and turn the glyph red, with a different glyph.
+- **Alert state:** muted and stop-sharing keep the light circle and turn the glyph red, with a different glyph.
 - **Open state:** while its sheet is open, a rail button inverts to a panel fill, white glyph and 2px white outline.
 - **Leave:** a solid red circle with a white glyph, always last.
-- **Primary (Join):** a full-width white pill, 40px high, black text. Disabled until the server, channel and token are filled in.
+- **Primary (Join):** a full-width light pill, 40px high, dark text. Disabled until the server, channel and token are filled in.
 
 ### Inputs / Fields
 - **Style:** raised grey fill with no resting outline, muted 12px label above, pill shape on the join screen with 16px by 8px padding.
@@ -200,8 +201,8 @@ Round things float; fields are pills. Call controls are circles. The rail and do
 
 ### Cards / Containers
 - **Sheet:** panel fill, 16px corners, 16px padding, no border or shadow. Used for device choice, call details, warnings and the microphone confirmation. Escape or a click outside closes the device and details sheets.
-- **People card:** translucent black, 16px corners, 12px padding, 4px row gap. A headline naming the sharer, then one row per member with microphone glyph, name and state in words.
-- **Channel chip:** translucent black, 16px corners, 12px by 4px padding.
+- **People card:** translucent ink, 16px corners, 12px padding, 4px row gap. A headline naming the sharer, then one row per member with microphone glyph, name and state in words.
+- **Channel chip:** translucent ink, 16px corners, 12px by 4px padding.
 
 ### Navigation
 There is none. The app has two screens, join and call, and Leave returns to join.
@@ -213,8 +214,8 @@ The same mute, share and full-screen buttons in two arrangements: a vertical cap
 
 ### Do:
 - **Do** give the picture the whole window and float controls on it.
-- **Do** put text that sits over the picture on a translucent black or panel surface.
-- **Do** make call actions white circles with a tooltip and screen reader name.
+- **Do** put text that sits over the picture on a translucent ink or panel surface.
+- **Do** make call actions light circles with a tooltip and screen reader name.
 - **Do** pair every coloured state with a glyph change or words.
 - **Do** keep warnings and errors visible when the controls are hidden.
 - **Do** use the platform interface font.
