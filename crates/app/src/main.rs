@@ -1,4 +1,6 @@
 //! Screen share app: connect, join a channel, talk, share the screen, watch the share.
+// No console window behind the app on Windows. Debug builds keep it for log output.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod share;
 mod theme;
 mod view;
@@ -97,6 +99,8 @@ impl App {
 
     fn join(&mut self, ctx: &egui::Context) {
         self.error = None;
+        // A pasted address often carries a space, which the URL parser rejects.
+        self.settings.server = self.settings.server.trim().to_owned();
         let s = self.settings.clone();
         if !(s.server.starts_with("ws://") || s.server.starts_with("wss://")) {
             self.error = Some("Server address must start with ws:// or wss://".into());
