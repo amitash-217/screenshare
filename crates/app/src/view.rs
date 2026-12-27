@@ -8,7 +8,7 @@ use eframe::egui::{self, Align2, Color32, CornerRadius, RichText, Stroke, Viewpo
 use egui_phosphor::regular as icon;
 
 use crate::scan::Scanner;
-use crate::theme::{self, CONTROL, DANGER, INK, LINE, MUTED_TEXT, PANEL, RED, RED_INK, SAGE, STAGE, TEXT, WARN};
+use crate::theme::{self, AMBER, BROWN, CONTROL, DANGER, INK, MUTED_TEXT, PANEL, RED, RED_INK, SAGE, STAGE, TEXT, WARN};
 use crate::{save_settings, App};
 
 const DEFAULT_DEVICE: &str = "System default";
@@ -117,14 +117,14 @@ fn backdrop(painter: &egui::Painter, rect: egui::Rect) {
     // Sized by the window's height, so the shapes stay out of the centre column in a wide window.
     let u = rect.height();
     painter.rect_filled(rect, CornerRadius::ZERO, STAGE);
-    painter.circle_filled(at(0.03, 0.02), u * 0.28, CONTROL);
-    painter.circle_stroke(at(0.03, 0.02), u * 0.36, Stroke::new(3.0, SAGE));
+    painter.circle_filled(at(0.03, 0.02), u * 0.28, AMBER);
+    painter.circle_stroke(at(0.03, 0.02), u * 0.36, Stroke::new(3.0, CONTROL));
     for i in 1..=4 {
-        painter.circle_stroke(at(0.0, 1.0), u * 0.09 * i as f32, Stroke::new(12.0, SAGE.gamma_multiply(1.0 - 0.2 * i as f32)));
+        painter.circle_stroke(at(0.0, 1.0), u * 0.09 * i as f32, Stroke::new(12.0, AMBER.gamma_multiply(1.0 - 0.2 * i as f32)));
     }
-    painter.circle_filled(at(0.97, 0.94), u * 0.30, SAGE);
-    painter.circle_filled(at(0.97, 0.94) + egui::vec2(-u * 0.22, -u * 0.20), u * 0.11, LINE);
-    for (i, colour) in [INK, LINE, SAGE, CONTROL].into_iter().enumerate() {
+    painter.circle_filled(at(0.97, 0.94), u * 0.30, BROWN);
+    painter.circle_filled(at(0.97, 0.94) + egui::vec2(-u * 0.22, -u * 0.20), u * 0.11, CONTROL);
+    for (i, colour) in [BROWN, AMBER, SAGE, CONTROL].into_iter().enumerate() {
         painter.circle(at(0.83, 0.14) + egui::vec2(i as f32 * 28.0, 0.0), 20.0, colour, Stroke::new(4.0, STAGE));
     }
 }

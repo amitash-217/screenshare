@@ -1,19 +1,19 @@
 ---
 name: Screen Share
-description: A sage desktop call window where the shared screen is the content and everything else floats on it.
+description: A midnight blue desktop call window where the shared screen is the content and everything else floats on it.
 colors:
-  stage: "#3a4e48"
-  panel: "#1f2926"
-  raised: "#2c3b36"
-  hover: "#52655f"
-  line: "#6a7b76"
-  text: "#f4f1ee"
-  muted-text: "#d6cdc6"
+  stage: "#1b2330"
+  panel: "#141a24"
+  raised: "#263142"
+  hover: "#37465c"
+  line: "#526682"
+  text: "#f4f1ea"
+  muted-text: "#b0bccc"
   red: "#c4343a"
-  danger: "#ffb2b4"
-  warn: "#ffcc78"
-  control: "#beb0a7"
-  control-ink: "#040303"
+  danger: "#ffcdcd"
+  warn: "#e9c46a"
+  control: "#e8e0d0"
+  control-ink: "#10141c"
 typography:
   display:
     fontFamily: "SF Pro, Segoe UI, sans-serif"
@@ -110,7 +110,7 @@ The chrome is quiet and high in contrast: solid light round buttons with dark gl
 
 ## Colors
 
-The palette is #040303, #3a4e48, #6a7b76, #8b9d83 and #beb0a7, with tints of it for fields and text. Controls are the warm light tone with near-black glyphs. Red (alerts) and amber (warnings) are the only colours from outside it.
+The palette is midnight blue #1b2330, teal #2a9d8f, gold #e9c46a, terracotta #c96044 and cream #e8e0d0, with tints of the blue for fields and text. Controls are cream with dark glyphs. Red is kept for alerts.
 
 ### Primary
 - **Signal Red** (`red`): leaving the channel (filled circle), the muted microphone glyph and the stop-sharing glyph (a darker red on the light button).

@@ -1,25 +1,27 @@
-//! One sage theme for macOS and Windows: the shared screen is the content and everything else floats on it.
+//! One midnight theme for macOS and Windows: the shared screen is the content and everything else floats on it.
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle};
 
-// The palette is #040303, #3a4e48, #6a7b76, #8b9d83 and #beb0a7; the rest are tints of those.
-pub const STAGE: Color32 = Color32::from_rgb(58, 78, 72);
+// The palette is midnight blue #1b2330, teal #2a9d8f, gold #e9c46a, terracotta #c96044 and cream #e8e0d0; the rest are tints.
+pub const STAGE: Color32 = Color32::from_rgb(27, 35, 48);
 /// Text and glyphs on the light controls.
-pub const INK: Color32 = Color32::from_rgb(4, 3, 3);
-pub const PANEL: Color32 = Color32::from_rgb(31, 41, 38);
-pub const RAISED: Color32 = Color32::from_rgb(44, 59, 54);
-pub const HOVER: Color32 = Color32::from_rgb(82, 101, 95);
-pub const LINE: Color32 = Color32::from_rgb(106, 123, 118);
-pub const SAGE: Color32 = Color32::from_rgb(139, 157, 131);
+pub const INK: Color32 = Color32::from_rgb(16, 20, 28);
+pub const PANEL: Color32 = Color32::from_rgb(20, 26, 36);
+pub const RAISED: Color32 = Color32::from_rgb(38, 49, 66);
+pub const HOVER: Color32 = Color32::from_rgb(55, 70, 92);
+pub const LINE: Color32 = Color32::from_rgb(82, 102, 130);
+pub const SAGE: Color32 = Color32::from_rgb(42, 157, 143);
+pub const AMBER: Color32 = Color32::from_rgb(233, 196, 106);
+pub const BROWN: Color32 = Color32::from_rgb(201, 96, 68);
 /// Buttons: round call controls and Join.
-pub const CONTROL: Color32 = Color32::from_rgb(190, 176, 167);
-pub const TEXT: Color32 = Color32::from_rgb(244, 241, 238);
-pub const MUTED_TEXT: Color32 = Color32::from_rgb(214, 205, 198);
-pub const WARN: Color32 = Color32::from_rgb(255, 204, 120);
+pub const CONTROL: Color32 = Color32::from_rgb(232, 224, 208);
+pub const TEXT: Color32 = Color32::from_rgb(244, 241, 234);
+pub const MUTED_TEXT: Color32 = Color32::from_rgb(176, 188, 204);
+pub const WARN: Color32 = Color32::from_rgb(233, 196, 106);
 /// Alerts keep their red, so leaving, a muted microphone and errors stand out from the palette.
 pub const RED: Color32 = Color32::from_rgb(196, 52, 58);
 /// Red glyphs on a light control.
 pub const RED_INK: Color32 = Color32::from_rgb(142, 20, 28);
-pub const DANGER: Color32 = Color32::from_rgb(255, 178, 180);
+pub const DANGER: Color32 = Color32::from_rgb(255, 205, 205);
 
 /// The platform's own interface font; egui's built-in one stays as the fallback for missing glyphs.
 fn system_font() -> Option<Vec<u8>> {
