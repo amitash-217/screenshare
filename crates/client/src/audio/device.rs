@@ -5,7 +5,7 @@
 //! Playout: 20 ms frames from the session -> queue -> 48 kHz to device rate with a small rate correction that
 //! keeps the queue near 2 frames (absorbs the difference between the session's timer and the device clock).
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -18,13 +18,15 @@ use super::cleanup::Cleanup;
 use super::resample::{DriftResampler, RateControl};
 use super::{FRAME, SAMPLE_RATE};
 
-/// Playback gain (400%); the peaks are rounded off instead of clipped.
-const PLAYBACK_GAIN: f32 = 4.0;
+/// Playback volume in percent; peaks above 0.8 of full scale are rounded off instead of clipped.
+pub static VOLUME_PERCENT: AtomicU32 = AtomicU32::new(DEFAULT_VOLUME_PERCENT);
+pub const DEFAULT_VOLUME_PERCENT: u32 = 200;
+pub const MAX_VOLUME_PERCENT: u32 = 400;
 
 pub(super) fn amplify(x: f32, gain: f32) -> f32 {
     const KNEE: f32 = 0.8;
     let y = x * gain;
-    if gain <= 1.0 || y.abs() <= KNEE { return y; }
+    if y.abs() <= KNEE { return y; }
     y.signum() * (KNEE + (1.0 - KNEE) * ((y.abs() - KNEE) / (1.0 - KNEE)).tanh())
 }
 
@@ -66,11 +68,15 @@ pub struct PlayoutFeeder {
     /// Told about every sample as it is taken for playing.
     aec: Option<Arc<Aec>>,
     pub underruns: u64,
+    /// Times the audio ran out after playing.
+    pub gaps: u64,
+    /// The last callback ran out of audio. True at first: waiting for the first frame is not a gap.
+    starved: bool,
 }
 
 impl PlayoutFeeder {
     pub fn new(rate: u32, channels: usize) -> Self {
-        Self { rate, channels: channels.max(1), rs: DriftResampler::new(), rc: RateControl::new(2 * FRAME, 2e-6), queue: VecDeque::new(), carry: VecDeque::new(), scratch: vec![], aec: None, underruns: 0 }
+        Self { rate, channels: channels.max(1), rs: DriftResampler::new(), rc: RateControl::new(2 * FRAME, 2e-6), queue: VecDeque::new(), carry: VecDeque::new(), scratch: vec![], aec: None, underruns: 0, gaps: 0, starved: true }
     }
 
     pub fn set_aec(&mut self, a: Option<Arc<Aec>>) { self.aec = a; }
@@ -82,7 +88,7 @@ impl PlayoutFeeder {
         let want = out.len() / self.channels;
         // Bring in whatever the session has produced; cap the backlog so a stalled device does not build delay.
         while let Some(f) = next_frame() { self.queue.extend(f); }
-        while self.queue.len() > 6 * FRAME { self.queue.drain(..FRAME); }
+        while self.queue.len() > 6 * FRAME { self.queue.drain(..FRAME); SPEAKER_DROPS.fetch_add(1, Relaxed); }
         while self.carry.len() < want {
             // Input samples consumed per output sample: 48000/rate, corrected by the fill level.
             let r = (SAMPLE_RATE as f64 / self.rate as f64) * self.rc.ratio(self.queue.len());
@@ -91,12 +97,17 @@ impl PlayoutFeeder {
             if take == 0 { break; }
             self.scratch.clear();
             self.scratch.extend(self.queue.drain(..take));
-            self.scratch.iter_mut().for_each(|x| *x = amplify(*x, PLAYBACK_GAIN));
+            let g = VOLUME_PERCENT.load(Relaxed) as f32 / 100.0;
+            self.scratch.iter_mut().for_each(|x| *x = amplify(*x, g));
             if let Some(a) = &self.aec { a.process_render(&self.scratch); }
             let mut produced = Vec::with_capacity(need_out + 2);
             self.rs.process(&self.scratch, r, &mut produced);
             self.carry.extend(produced);
         }
+        let starved = self.carry.len() < want;
+        // Some audio and then none is a new gap even if the last callback ran short too.
+        if starved && (!self.starved || !self.carry.is_empty()) { self.gaps += 1; PLAYOUT_GAPS.fetch_add(1, Relaxed); }
+        self.starved = starved;
         for (i, frame) in out.chunks_exact_mut(self.channels).enumerate() {
             let v = if i < want { self.carry.pop_front() } else { None };
             match v {
@@ -198,6 +209,8 @@ fn open(io: &Io) -> Result<Open, String> {
 /// on their own thread because `cpal::Stream` cannot move between threads. When the system invalidates a stream
 /// (sample rate change), both are reopened.
 pub fn start(input: Option<&str>, output: Option<&str>, capture: SyncSender<Vec<f32>>, playout: Receiver<Vec<f32>>, aec: Option<Arc<Aec>>) -> Result<Running, String> {
+    // The counters are per call, not per connection: a reconnect must not wipe what led to it.
+    for n in [&GLITCHES, &MIC_DROPS, &PLAYOUT_GAPS, &SPEAKER_DROPS, &RESTARTS] { n.store(0, Relaxed); }
     let error: Arc<Mutex<Option<String>>> = Default::default();
     let status: Arc<Mutex<Status>> = Default::default();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
@@ -226,6 +239,7 @@ pub fn start(input: Option<&str>, output: Option<&str>, capture: SyncSender<Vec<
                 }
             }
             if stop { break; }
+            RESTARTS.fetch_add(1, Relaxed);
             // Only reopenings the system forces count towards the limit, not the user's choices.
             if chosen { recent.clear(); } else { recent.push_back(Instant::now()); }
             while recent.front().is_some_and(|t| t.elapsed() > Duration::from_secs(30)) { recent.pop_front(); }
@@ -257,6 +271,19 @@ fn open_retrying(io: &Io) -> Result<Open, String> {
 
 /// Audio glitches the system reported (buffer under/overruns); the call goes on.
 pub static GLITCHES: AtomicU64 = AtomicU64::new(0);
+/// Microphone frames thrown away because the next stage fell behind, while connected and not muted.
+pub static MIC_DROPS: AtomicU64 = AtomicU64::new(0);
+/// Times the speaker ran out of audio.
+pub static PLAYOUT_GAPS: AtomicU64 = AtomicU64::new(0);
+/// Speaker frames thrown away because the device fell behind.
+pub static SPEAKER_DROPS: AtomicU64 = AtomicU64::new(0);
+/// Times the devices were reopened during the call; each one is at least half a second without audio.
+pub static RESTARTS: AtomicU64 = AtomicU64::new(0);
+/// Set by the session while the microphone is being sent.
+pub static MIC_LIVE: AtomicBool = AtomicBool::new(false);
+
+/// A microphone frame was lost. While nobody is listening that is no fault.
+fn mic_drop() { if MIC_LIVE.load(Relaxed) { MIC_DROPS.fetch_add(1, Relaxed); } }
 
 /// A stream error. Glitches are counted and ignored, an invalidated or unplugged device is reopened, anything else
 /// (permission) ends the call.
@@ -280,7 +307,7 @@ fn cleanup_thread(out: SyncSender<Vec<f32>>) -> SyncSender<Vec<f32>> {
         while rx.try_recv().is_ok() {} // drop what queued while the model loaded, so it adds no delay
         while let Ok(mut f) = rx.recv() {
             cleanup.process(&mut f);
-            let _ = out.try_send(f);
+            if out.try_send(f).is_err() { mic_drop(); }
         }
     });
     tx
@@ -297,7 +324,7 @@ where T: SizedSample + Send + 'static, f32: FromSample<T> {
             buf.clear();
             buf.extend(data.iter().map(|s| f32::from_sample(*s)));
             // Cleaned here, on the device thread, right where the microphone samples arrive.
-            chunker.push(&buf, |mut f| { if let Some(a) = &aec { a.process_capture(&mut f); } let _ = clean.try_send(f); });
+            chunker.push(&buf, |mut f| { if let Some(a) = &aec { a.process_capture(&mut f); } if clean.try_send(f).is_err() { mic_drop(); } });
         },
         move |e| report(&err, "microphone", e),
         None,
@@ -378,6 +405,24 @@ mod tests {
     }
 
     #[test]
+    fn running_out_of_audio_is_a_gap_but_waiting_for_the_first_frame_is_not() {
+        let mut f = PlayoutFeeder::new(48_000, 1);
+        let mut out = vec![0.0f32; FRAME / 2];
+        f.fill(&mut out, || None);
+        assert_eq!(f.gaps, 0);
+        let mut one = Some(vec![0.1; FRAME]);
+        f.fill(&mut out, || one.take());
+        assert_eq!(f.gaps, 0);
+        // The rest of the frame plays and runs out (one gap), then a long silence is still that gap.
+        for _ in 0..10 { f.fill(&mut out, || None); }
+        assert_eq!(f.gaps, 1);
+        // A little audio that runs out again is another one.
+        let mut bit = Some(vec![0.1; FRAME / 4]);
+        f.fill(&mut out, || bit.take());
+        assert_eq!(f.gaps, 2);
+    }
+
+    #[test]
     fn a_fast_session_clock_does_not_pile_up_delay() {
         // The session makes audio 500 ppm faster than the device plays it for 3 minutes.
         let (f, _, steady) = run_playout(48_000, 1, 500.0, 180);
@@ -395,6 +440,7 @@ mod tests {
     fn amplify_is_louder_and_never_clips() {
         assert_eq!(amplify(0.5, 1.0), 0.5);
         assert_eq!(amplify(0.1, 3.0), 0.1 * 3.0);
+        assert!(amplify(1.3, 1.0) <= 1.0);
         assert!(amplify(0.9, 4.0) <= 1.0 && amplify(-0.9, 4.0) >= -1.0);
         assert!(amplify(0.4, 3.0) > amplify(0.3, 3.0));
     }

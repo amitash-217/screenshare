@@ -432,6 +432,11 @@ impl App {
                             c.devices.switch(self.settings.input.as_deref(), self.settings.output.as_deref());
                             save_settings(&self.settings);
                         }
+                        field_label(ui, "Volume");
+                        let r = ui.add(egui::Slider::new(&mut self.settings.volume, 0..=device::MAX_VOLUME_PERCENT).suffix("%"));
+                        if r.changed() { device::VOLUME_PERCENT.store(self.settings.volume, Relaxed); }
+                        // Once per drag; typing and arrow keys change it without one.
+                        if r.drag_stopped() || (r.changed() && !r.dragged()) { save_settings(&self.settings); }
                     });
                 });
             }
@@ -462,6 +467,8 @@ impl App {
                     ("Frames sent", st.frames_sent.to_string()), ("Audio buffer, frames", r.target.to_string()),
                     ("Frames filled in", r.concealed.to_string()), ("Frames recovered", r.recovered.to_string()),
                     ("Frames too late", r.late.to_string()), ("Audio glitches", device::GLITCHES.load(Relaxed).to_string()),
+                    ("Microphone frames dropped", device::MIC_DROPS.load(Relaxed).to_string()), ("Speaker gaps", device::PLAYOUT_GAPS.load(Relaxed).to_string()),
+                    ("Speaker frames dropped", (device::SPEAKER_DROPS.load(Relaxed) + r.dropped_overflow).to_string()), ("Audio restarts", device::RESTARTS.load(Relaxed).to_string()),
                     ("Microphone", audio.input_name.clone()), ("Speaker", audio.output_name.clone()),
                     ("Echo cancellation", echo),
                 ];

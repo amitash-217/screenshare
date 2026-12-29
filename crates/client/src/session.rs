@@ -23,7 +23,7 @@ use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::audio::{aec::Aec, jitter::JbStats, VoiceEncoder, VoiceReceiver, FRAME};
+use crate::audio::{aec::Aec, device::{MIC_DROPS, MIC_LIVE, SPEAKER_DROPS}, jitter::JbStats, VoiceEncoder, VoiceReceiver, FRAME};
 use crate::video::EncodedFrame;
 
 pub struct Options {
@@ -144,7 +144,9 @@ fn server_said(message: String) -> Ended { if passing(&message) { Ended::Dropped
 async fn keep_connected(opts: &mut Options, cmd_rx: &mut mpsc::UnboundedReceiver<Cmd>, vrx: &mut mpsc::UnboundedReceiver<EncodedFrame>, s: &mut State, state: &mut watch::Sender<State>) -> Result<(), String> {
     let (mut was_up, mut wait) = (false, Duration::from_secs(1));
     loop {
-        let reason = match run(opts, cmd_rx, vrx, s, state).await {
+        let ended = run(opts, cmd_rx, vrx, s, state).await;
+        MIC_LIVE.store(false, Ordering::Relaxed);
+        let reason = match ended {
             Ok(()) => return Ok(()),
             Err(Ended::Refused(e)) => return Err(e),
             Err(Ended::Dropped(e)) => e,
@@ -260,7 +262,8 @@ async fn run(opts: &mut Options, cmd_rx: &mut mpsc::UnboundedReceiver<Cmd>, vrx:
     if s.muted { ws.send(send(&ClientMsg::Mute { muted: true })).await.map_err(|e| e.to_string())?; }
     let (mut ts, mut buf) = (0u64, vec![0u8; 2048]);
     let mut tick = tokio::time::interval(Duration::from_millis(20));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Each tick makes 20 ms of speaker audio, so a late one must be caught up, not shifted: that audio would be missing.
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Burst);
     let mut next_timeout: Instant;
 
     loop {
@@ -316,12 +319,19 @@ async fn run(opts: &mut Options, cmd_rx: &mut mpsc::UnboundedReceiver<Cmd>, vrx:
                 }
             }
             _ = tokio::time::sleep(wait) => { let _ = rtc.handle_input(Input::Timeout(Instant::now())); }
-            _ = tick.tick() => {
+            due = tick.tick() => {
+                // Too far behind (a stall, the computer slept): that audio is lost anyway, start afresh.
+                if due.elapsed() > Duration::from_millis(100) { tick.reset(); }
+                MIC_LIVE.store(s.connected && !s.muted, Ordering::Relaxed);
                 let _ = rtc.handle_input(Input::Timeout(Instant::now()));
                 // Microphone: send every frame that arrived (a device delivers in bursts); if the network side fell
                 // far behind, drop the oldest rather than add delay.
                 let mut frames: Vec<Vec<f32>> = opts.capture.try_iter().collect();
-                if frames.len() > 4 { frames.drain(..frames.len() - 4); }
+                if frames.len() > 4 {
+                    let old = frames.len() - 4;
+                    frames.drain(..old);
+                    if s.connected && !s.muted { MIC_DROPS.fetch_add(old as u64, Ordering::Relaxed); }
+                }
                 for pcm in frames {
                     if rtc.is_connected() && !s.muted && pcm.len() == FRAME {
                         if let Ok(pkt) = enc.encode(&pcm) {
@@ -334,7 +344,7 @@ async fn run(opts: &mut Options, cmd_rx: &mut mpsc::UnboundedReceiver<Cmd>, vrx:
                 }
                 // Speaker: exactly one mixed frame per tick.
                 let mix = rx.next_frame();
-                if opts.playout.try_send(mix).is_ok() { s.frames_played += 1; }
+                if opts.playout.try_send(mix).is_ok() { s.frames_played += 1; } else if s.connected { SPEAKER_DROPS.fetch_add(1, Ordering::Relaxed); }
                 if let Some(a) = &aec { (s.aec_erle_db, s.aec_delay_ms) = a.stats(); }
                 s.rx = rx.stats();
                 let _ = state.send(State { members: members.clone(), ..s.clone() });
