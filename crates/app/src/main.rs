@@ -27,11 +27,13 @@ struct Settings {
     input: Option<String>,
     output: Option<String>,
     echo_cancellation: bool,
+    /// Playback volume in percent.
+    volume: u32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { server: "ws://10.0.2.1:8080/ws".into(), channel: "general".into(), token: String::new(), input: None, output: None, echo_cancellation: true }
+        Self { server: "ws://10.0.2.1:8080/ws".into(), channel: "general".into(), token: String::new(), input: None, output: None, echo_cancellation: true, volume: device::DEFAULT_VOLUME_PERCENT }
     }
 }
 
@@ -103,7 +105,9 @@ impl App {
             let now = device::list_devices();
             *out.lock().unwrap() = now;
         });
-        let settings = load_settings();
+        let mut settings = load_settings();
+        settings.volume = settings.volume.min(device::MAX_VOLUME_PERCENT);
+        device::VOLUME_PERCENT.store(settings.volume, std::sync::atomic::Ordering::Relaxed);
         let saved = !settings.server.is_empty() && !settings.channel.is_empty() && !settings.token.is_empty();
         Self { rt, settings, devs, found, call: None, error: None, show_token: false, saved, advanced: false, scanner: None, scanned: false, notice: None, view: Default::default() }
     }

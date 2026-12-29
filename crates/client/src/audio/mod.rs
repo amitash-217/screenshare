@@ -53,6 +53,7 @@ impl<K: Hash + Eq + Copy> VoiceReceiver<K> {
     }
 
     /// The next 20 ms of everyone mixed. Call exactly once per playout tick. Silence when nobody is talking.
+    /// Several voices can add up to more than 1.0; the playout volume stage rounds that off.
     pub fn next_frame(&mut self) -> Vec<f32> {
         let mut mix = vec![0.0f32; FRAME];
         for s in self.sources.values_mut() {
@@ -64,7 +65,6 @@ impl<K: Hash + Eq + Copy> VoiceReceiver<K> {
             };
             if r.is_ok() { for (m, x) in mix.iter_mut().zip(&self.pcm) { *m += x; } }
         }
-        for m in mix.iter_mut() { *m = m.clamp(-1.0, 1.0); }
         mix
     }
 
